@@ -1,6 +1,6 @@
 <div align="center">
 
-# TDHP · ToDeltaHarmonicaPlayer
+# TDHP · To-Delta-Harmonica-Player
 
 **《三角洲行动》口琴自动演奏工具（项目测试中）**
 
@@ -33,7 +33,7 @@ TDHP 做的事很直白：**你给谱子，它替你按键。**
 
 ## 装哪个版本
 
-到 [Releases](https://github.com/KanzakiD/ToDeltaHarmonicaPlayer/releases) 页面，两个包按需选一个：
+到 [Releases](https://github.com/KanzakiD/To-Delta-Harmonica-Player/releases) 页面，两个包按需选一个：
 
 | 下载 | 大小 | 适合谁 | 代价 |
 | --- | --- | --- | --- |
@@ -228,8 +228,8 @@ pitch = 60 + 键位半音 + 12 × 八度修饰 + (半音 ? 1 : 0)
 需要 .NET 10 SDK。
 
 ```bash
-git clone https://github.com/KanzakiD/ToDeltaHarmonicaPlayer.git
-cd ToDeltaHarmonicaPlayer
+git clone https://github.com/KanzakiD/To-Delta-Harmonica-Player.git
+cd To-Delta-Harmonica-Player
 dotnet build -c Release
 
 # 跑自检（275 项，不发声、不发送任何按键）
