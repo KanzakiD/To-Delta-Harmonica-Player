@@ -1,0 +1,20 @@
+# 构建产物
+bin/
+obj/
+dist/
+publish/
+
+# IDE
+*.user
+*.suo
+.vs/
+
+# 文档配图的中间产物
+preview/*.wav
+shot*.png
+crop*.png
+
+# 杂项
+*.log
+.DS_Store
+Thumbs.db

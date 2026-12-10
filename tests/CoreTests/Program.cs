@@ -1,0 +1,635 @@
+using System.Text;
+using DeltaHarmonica.Audio;
+using DeltaHarmonica.Core;
+
+namespace CoreTests;
+
+internal static class Program
+{
+    private static int _failures;
+    private static int _checks;
+
+    private static void Check(bool condition, string name, string detail = "")
+    {
+        _checks++;
+        if (condition) return;
+        _failures++;
+        Console.WriteLine($"  FAIL  {name} {detail}");
+    }
+
+    private static int Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+
+        // 开发期工具：把任意曲谱文本渲成 wav，用来离线核对试听
+        if (args.Length >= 3 && args[0] == "--render")
+        {
+            RenderScoreToWav(args[1], args[2]);
+            return 0;
+        }
+
+        Console.WriteLine("=== 三角洲口琴工坊 · 核心自检 ===");
+
+        TestKeyMap();
+        TestCoverage();
+        TestFingering();
+        var textScore = TestBundledScore();
+        TestTimeline(textScore);
+        TestMidi();
+        TestSynth();
+        TestTransport();
+        TestIdleNoInjection();
+        TestInputPlan();
+        TestRenderSong(textScore);
+
+        Console.WriteLine();
+        Console.WriteLine(_failures == 0
+            ? $"全部通过：{_checks} 项检查"
+            : $"{_failures} 项失败 / {_checks} 项检查");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    // ── 1. 键位 → 音高 ─────────────────────────────────────────
+    private static void TestKeyMap()
+    {
+        Console.WriteLine("[1] 键位映射");
+        Check(HarmonicaMap.RootMidi == 60, "中音 1 = C4 (MIDI 60)");
+
+        var expected = new (char Key, int Pitch)[]
+        {
+            ('Z', 60), ('X', 62), ('C', 64), ('V', 65),
+            ('B', 67), ('N', 69), ('M', 71), (',', 72),
+        };
+        foreach (var (key, pitch) in expected)
+        {
+            var fingering = HarmonicaMap.FingeringsFor(pitch)
+                .FirstOrDefault(f => f.Base.Key == key && f.OctaveModifier == 0 && !f.Sharp);
+            Check(fingering is not null, $"键 {key} → {HarmonicaMap.NoteName(pitch)}");
+        }
+
+        // 降八度：Z + 左键 = C3
+        Check(HarmonicaMap.FingeringsFor(48).Any(f => f.Base.Key == 'Z' && f.OctaveModifier == -1 && !f.Sharp),
+            "Z + 鼠标左键 = C3 (48)");
+        // 升八度：逗号 + 右键 = C6
+        Check(HarmonicaMap.FingeringsFor(84).Any(f => f.Base.Key == ',' && f.OctaveModifier == 1 && !f.Sharp),
+            ", + 鼠标右键 = C6 (84)");
+        // 升半音：逗号 + 右键 + 中键 = C#6
+        Check(HarmonicaMap.FingeringsFor(85).Any(f => f.Base.Key == ',' && f.OctaveModifier == 1 && f.Sharp),
+            ", + 右键 + 中键 = C#6 (85)");
+        // 半音键只升不降：C4 不能再降
+        Check(HarmonicaMap.FingeringsFor(47).Count == 0, "46/47 不可演奏");
+
+        Check(HarmonicaMap.MinPitch == 48 && HarmonicaMap.MaxPitch == 85, "音域 48–85");
+    }
+
+    // ── 2. 全音域覆盖 ──────────────────────────────────────────
+    private static void TestCoverage()
+    {
+        Console.WriteLine("[2] 全音域覆盖");
+        var missing = new List<int>();
+        var total = 0;
+        for (var pitch = HarmonicaMap.MinPitch; pitch <= HarmonicaMap.MaxPitch; pitch++)
+        {
+            var list = HarmonicaMap.FingeringsFor(pitch);
+            if (list.Count == 0) missing.Add(pitch);
+            total += list.Count;
+            foreach (var f in list)
+            {
+                Check(f.Pitch == pitch, $"按法自洽 {HarmonicaMap.NoteName(pitch)} / {f}");
+            }
+        }
+        Check(missing.Count == 0, "48–85 每个半音都有按法", missing.Count > 0 ? string.Join(",", missing) : "");
+        Console.WriteLine($"      可吹音 {HarmonicaMap.MaxPitch - HarmonicaMap.MinPitch + 1} 个半音 · 按法组合 {total} 种");
+    }
+
+    // ── 3. 指法优化 ───────────────────────────────────────────
+    private static void TestFingering()
+    {
+        Console.WriteLine("[3] 指法优化");
+        var notes = new List<ScoreNote>();
+        for (var i = 0; i < 38; i++)
+        {
+            notes.Add(new ScoreNote { StartBeat = i, DurationBeat = 0.5, Pitch = 48 + i });
+        }
+        var result = FingeringOptimizer.Assign(notes);
+        Check(result.Unplayable.Count == 0, "半音阶全部可分配指法");
+        Check(result.Notes.Count == 38, "音符数量不变");
+    }
+
+    // ── 4. 内置曲谱解析 ───────────────────────────────────────
+    private static Score TestBundledScore()
+    {
+        Console.WriteLine("[4] 曲谱解析（嘉豪小曲）");
+        var path = FindScore("嘉豪小曲.txt");
+        Check(path is not null, "找到内置曲谱");
+        if (path is null) return ScoreFactory.ScaleTest();
+
+        var parsed = ScoreParser.Parse(File.ReadAllText(path), "嘉豪小曲");
+        var score = parsed.Score;
+
+        Check(Math.Abs(score.Bpm - 121.19) < 0.01, "BPM=121.19（原谱速度）", score.Bpm.ToString());
+        Check(score.GapMs == 30, "gap=30");
+        Check(score.Notes.Count == 207, "音符 207 个", score.Notes.Count.ToString());
+        Check(Math.Abs(score.TotalBeats - 124.5) < 1e-6, "总长 124.5 拍", score.TotalBeats.ToString("0.###"));
+
+        // 时值必须来自原谱数据，不能只有均等的整拍
+        var durations = score.Notes.Select(n => Math.Round(n.DurationBeat, 3)).Distinct().OrderBy(x => x).ToList();
+        Check(durations.SequenceEqual(new double[] { 0.25, 0.5, 0.75, 1, 1.5 }), "时值分布含 1/4 1/2 3/4 1 1.5 拍",
+            string.Join(" ", durations));
+
+        var expected = new[] { 64, 64, 62, 64, 67, 65, 64, 64, 64 };
+        for (var i = 0; i < expected.Length && i < score.Notes.Count; i++)
+        {
+            Check(score.Notes[i].Pitch == expected[i], $"第 {i + 1} 音 = {HarmonicaMap.NoteName(expected[i])}",
+                HarmonicaMap.NoteName(score.Notes[i].Pitch));
+        }
+
+        // 首音是附点四分（1.5 拍）
+        Check(Math.Abs(score.Notes[0].DurationBeat - 1.5) < 1e-6, "首音时值 1.5 拍",
+            score.Notes[0].DurationBeat.ToString("0.###"));
+
+        // 数字简谱等价性：同一段用数字写法解析，音高序列应完全一致
+        var digitText = "@bpm=150\n3- 3 0 | 2 3 5 4 | 3- 3 3 | 2 5 6 2 | 3- 3 3 | 2 3 5 4 | 3 4 3 3";
+        var digit = ScoreParser.Parse(digitText, "digit").Score;
+        var keySeq = string.Join(",", score.Notes.Take(24).Select(n => n.Pitch));
+        var digitSeq = string.Join(",", digit.Notes.Take(24).Select(n => n.Pitch));
+        Check(keySeq == digitSeq, "按键谱与数字简谱解析结果一致", $"{keySeq} vs {digitSeq}");
+
+        Console.WriteLine($"      BPM {score.Bpm:0} · {score.Notes.Count} 音 · {score.TotalBeats:0.###} 拍 · " +
+                          $"{score.TotalMs / 1000.0:0.00}s");
+        foreach (var w in parsed.Warnings) Console.WriteLine("      warn: " + w);
+        return score;
+    }
+
+    // ── 5. 时间轴 ─────────────────────────────────────────────
+    private static void TestTimeline(Score score)
+    {
+        Console.WriteLine("[5] 时间轴");
+        var fingering = FingeringOptimizer.Assign(score.Notes);
+        var timeline = Timeline.Build(score, fingering);
+
+        Check(timeline.Notes.Count == score.Notes.Count, "时间轴音符数一致");
+        var badHold = timeline.Notes.Count(n => n.HoldMs < Timeline.MinHoldMs - 1e-6);
+        Check(badHold == 0, "没有短于 40ms 的按住", badHold.ToString());
+
+        var overlap = 0;
+        for (var i = 0; i < timeline.Notes.Count - 1; i++)
+        {
+            if (timeline.Notes[i].EndMs > timeline.Notes[i + 1].StartMs + 0.001) overlap++;
+        }
+        Check(overlap == 0, "没有重叠（口琴一次只能一个音）", overlap.ToString());
+
+        // 按住 = 时值 - gap - 12ms
+        var first = timeline.Notes[0];
+        Check(Math.Abs(first.HoldMs - (first.DurationMs - 30 - 12)) < 1e-6, "首音按住 = 时值−gap−12ms",
+            $"{first.HoldMs} vs {first.DurationMs}");
+
+        var total = timeline.TotalMs / 1000.0;
+        Console.WriteLine($"      {timeline.Notes.Count} 音 · {total:0.00}s · 修饰键切换 {fingering.ModifierChanges} 次");
+        foreach (var w in timeline.Warnings) Console.WriteLine("      warn: " + w);
+    }
+
+    // ── 6. MIDI ───────────────────────────────────────────────
+    private static void TestMidi()
+    {
+        Console.WriteLine("[6] MIDI 解析");
+        var bytes = BuildTestMidi();
+        var song = MidiSong.Parse(bytes);
+        Check(song.Tracks.Count == 1, "1 条音轨", song.Tracks.Count.ToString());
+        Check(song.Division == 480, "PPQ=480");
+        Check(Math.Abs(song.InitialBpm - 120) < 0.6, "BPM=120", song.InitialBpm.ToString("0.##"));
+        Check(song.Tracks[0].NoteCount == 4, "4 个音", song.Tracks[0].NoteCount.ToString());
+
+        var importer = MidiImporter.Import(song, 0, 120, 30);
+        Check(importer.Score.Notes.Count == 4, "导入 4 个音", importer.Score.Notes.Count.ToString());
+        var pitches = string.Join(",", importer.Score.Notes.Select(n => n.Pitch));
+        Check(pitches == "60,62,64,67", "音高 60,62,64,67", pitches);
+        // 120bpm 四分音符 = 1 拍
+        Check(Math.Abs(importer.Score.Notes[1].StartBeat - 1) < 0.01, "第二个音在第 1 拍",
+            importer.Score.Notes[1].StartBeat.ToString("0.###"));
+    }
+
+    // ── 7. 合成器频率 ─────────────────────────────────────────
+    private static void TestSynth()
+    {
+        Console.WriteLine("[7] 合成器");
+        foreach (var (pitch, freq) in new[] { (69, 440.0), (60, 261.63), (84, 1046.5) })
+        {
+            var samples = RenderSingleNote(pitch, 0.6);
+            var measured = GoertzelPeak(samples, freq * 0.9, freq * 1.1, 0.5);
+            var ratio = measured / freq;
+            Check(Math.Abs(ratio - 1) < 0.01, $"音高 {HarmonicaMap.NoteName(pitch)} ≈ {freq:0.0}Hz",
+                $"实测 {measured:0.0}Hz");
+        }
+
+        var silent = RenderSingleNote(60, 0.4);
+        var rms = Rms(silent);
+        Check(rms > 0.02, "有实际输出（非静音）", rms.ToString("0.0000"));
+        var peak = silent.Max(Math.Abs);
+        Check(peak <= 1.0, "不削顶", peak.ToString("0.000"));
+    }
+
+    private static double[] RenderSingleNote(int pitch, double seconds)
+    {
+        var player = new PreviewPlayer();
+        var note = new PlayNote
+        {
+            StartMs = 0,
+            DurationMs = seconds * 1000,
+            HoldMs = seconds * 1000,
+            Pitch = pitch,
+            Fingering = HarmonicaMap.FingeringsFor(pitch)[0],
+        };
+        player.Load([note], 0);
+        player.Play();
+        var total = (int)((seconds + 0.2) * PreviewPlayer.SampleRate);
+        var buffer = new float[total];
+        player.Read(buffer, 0, total);
+        return buffer.Select(x => (double)x).ToArray();
+    }
+
+    private static double GoertzelPeak(double[] samples, double from, double to, double seconds)
+    {
+        var best = from;
+        var bestPower = -1.0;
+        for (var f = from; f <= to; f += 0.5)
+        {
+            var power = Goertzel(samples, f, seconds);
+            if (power > bestPower) { bestPower = power; best = f; }
+        }
+        return best;
+    }
+
+    private static double Goertzel(double[] samples, double freq, double seconds)
+    {
+        var n = Math.Min(samples.Length, (int)(seconds * PreviewPlayer.SampleRate));
+        var start = samples.Length - n;
+        var w = 2 * Math.PI * freq / PreviewPlayer.SampleRate;
+        var coeff = 2 * Math.Cos(w);
+        double s0 = 0, s1 = 0, s2 = 0;
+        for (var i = 0; i < n; i++)
+        {
+            s0 = samples[start + i] + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        return s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    }
+
+    private static double Rms(double[] samples)
+    {
+        var sum = 0.0;
+        foreach (var s in samples) sum += s * s;
+        return Math.Sqrt(sum / samples.Length);
+    }
+
+    // ── 7.3 试听走带控制 ───────────────────────────────────────
+    // 回归防护：旧实现里 Stop() 只把播放位置归零，声卡仍在拉数据，
+    // 于是"停止"实际等于"从头再播一遍"（用户反馈"点了停止停不下来"）。
+    private static void TestTransport()
+    {
+        Console.WriteLine("[7.3] 试听走带控制（播放 / 暂停 / 停止）");
+
+        var score = ScoreFactory.ScaleTest();
+        var timeline = Timeline.Build(score, FingeringOptimizer.Assign(score.Notes));
+        var player = new PreviewPlayer();
+        player.Load(timeline.Notes, 0);
+
+        var block = new float[4800];  // 0.1s
+        player.Read(block, 0, block.Length);
+        Check(block.All(x => x == 0), "载入后未点播放时静音");
+        Check(player.PositionSec == 0, "载入后位置在 0");
+        Check(!player.IsPlaying, "载入后 IsPlaying=false");
+
+        player.Play();
+        var b2 = new float[4800];
+        player.Read(b2, 0, b2.Length);
+        Check(b2.Any(x => Math.Abs(x) > 1e-3), "点击播放后有声");
+        var posAfterPlay = player.PositionSec;
+        Check(posAfterPlay > 0.05, "播放时位置在前进", posAfterPlay.ToString("0.###"));
+
+        player.PausePlayback();
+        var b3 = new float[4800];
+        player.Read(b3, 0, b3.Length);
+        Check(b3.All(x => Math.Abs(x) < 1e-6), "暂停后立即静音");
+        Check(Math.Abs(player.PositionSec - posAfterPlay) < 1e-6, "暂停时位置冻结（不会偷偷往前跑）");
+        Check(!player.IsPlaying, "暂停后 IsPlaying=false");
+
+        player.Play();
+        var b4 = new float[4800];
+        player.Read(b4, 0, b4.Length);
+        Check(player.PositionSec > posAfterPlay, "继续后从暂停点接着播，不回到开头");
+
+        player.Stop();
+        var b5 = new float[4800];
+        player.Read(b5, 0, b5.Length);
+        Check(b5.All(x => Math.Abs(x) < 1e-6), "停止后完全静音（关键回归：旧版会从头再响一遍）");
+        Check(player.PositionSec == 0, "停止后位置回到 0");
+        Check(!player.IsPlaying, "停止后 IsPlaying=false");
+
+        // 停止后再点播放，应该从头开始
+        player.Play();
+        var b6 = new float[4800];
+        player.Read(b6, 0, b6.Length);
+        Check(player.PositionSec > 0 && player.PositionSec < 0.5, "停止后再播放从头开始",
+            player.PositionSec.ToString("0.###"));
+
+        // 单音试听不受主谱状态影响：停止状态下也要能响
+        player.Stop();
+        player.Audition(72, 0.5);
+        var b7 = new float[4800];
+        player.Read(b7, 0, b7.Length);
+        Check(b7.Any(x => Math.Abs(x) > 1e-3), "停止状态下点键位表仍能听到单音");
+        Check(player.PositionSec == 0, "单音试听不推进主谱位置");
+    }
+
+    // ── 7.4 空闲时绝不能碰系统键鼠 ─────────────────────────────
+    // 回归防护：程序启动/切歌时会走 ApplyScore → StopGame → GamePlayer.Stop()。
+    // 如果 Stop() 在空闲状态还无条件 ReleaseAll()，就会往桌面注入鼠标右键抬起，
+    // 用户能看见鼠标位置冒出一个右键菜单。这一条就是守住这件事。
+    private static void TestIdleNoInjection()
+    {
+        Console.WriteLine("[7.4] 空闲状态不注入键鼠");
+
+        var before = DeltaHarmonica.Input.InputSender.SentCount;
+
+        // 从未启动过的 Player 上调用 Stop()：不应发出任何抬起事件
+        var player = new DeltaHarmonica.Input.GamePlayer();
+        player.Stop();
+        player.Stop();
+        player.Dispose();
+
+        // 空闲状态下直接 ReleaseAll()：因为没有任何键/键位被按下过，应为空操作
+        DeltaHarmonica.Input.InputSender.ReleaseAll();
+
+        Check(DeltaHarmonica.Input.InputSender.SentCount == before,
+            "空闲时 Stop()/ReleaseAll() 不向系统注入任何事件",
+            $"多发了 {DeltaHarmonica.Input.InputSender.SentCount - before} 次");
+        Check(!DeltaHarmonica.Input.InputSender.HasHeld, "空闲时没有键被认为按着");
+    }
+
+    // ── 7.5 游戏输入计划 ──────────────────────────────────────
+    private static void TestInputPlan()
+    {
+        Console.WriteLine("[7.5] 输入计划");
+        var score = ScoreFactory.ScaleTest();          // 全音域 → 覆盖所有修饰键组合
+        var fingering = FingeringOptimizer.Assign(score.Notes);
+        var timeline = Timeline.Build(score, fingering);
+        var acts = DeltaHarmonica.Input.InputPlan.Build(timeline.Notes, out var warnings);
+
+        Check(acts.Count >= timeline.Notes.Count * 2, "每个音至少一对按下/松开", acts.Count.ToString());
+        Check(acts.All(a => a.TimeMs >= -1e-6), "没有负时间（不会抢占开始前的时间）");
+
+        // 按时间顺序重放，维护"哪些键按着、哪些鼠标键按着"
+        var keysDown = new HashSet<char>();
+        var mouse = new bool[3];
+        var keyDownEvents = new List<(double Time, char Key)>();
+        foreach (var act in acts)
+        {
+            switch (act.Kind)
+            {
+                case DeltaHarmonica.Input.ActKind.KeyDown:
+                    Check(!keysDown.Contains(act.Key), $"键 {act.Key} 重复按下 @{act.TimeMs:0.0}ms");
+                    Check(keysDown.Count == 0, "同时按下了两个音符键", $"@{act.TimeMs:0.0}ms");
+                    keysDown.Add(act.Key);
+                    keyDownEvents.Add((act.TimeMs, act.Key));
+                    break;
+                case DeltaHarmonica.Input.ActKind.KeyUp:
+                    Check(keysDown.Contains(act.Key), $"键 {act.Key} 未按下就松开 @{act.TimeMs:0.0}ms");
+                    keysDown.Remove(act.Key);
+                    break;
+                case DeltaHarmonica.Input.ActKind.MouseDown:
+                    Check(!mouse[act.Mouse], $"鼠标键 {act.Mouse} 重复按下");
+                    mouse[act.Mouse] = true;
+                    break;
+                case DeltaHarmonica.Input.ActKind.MouseUp:
+                    Check(mouse[act.Mouse], $"鼠标键 {act.Mouse} 未按下就松开");
+                    mouse[act.Mouse] = false;
+                    break;
+            }
+        }
+
+        Check(keyDownEvents.Count == timeline.Notes.Count, "按下次数 = 音符数",
+            $"{keyDownEvents.Count} vs {timeline.Notes.Count}");
+
+        // 同键重按必须有间隔
+        var tooClose = 0;
+        var lastDown = new Dictionary<char, double>();
+        foreach (var (time, key) in keyDownEvents)
+        {
+            if (lastDown.TryGetValue(key, out var prev) && time - prev < 10) tooClose++;
+            lastDown[key] = time;
+        }
+        Check(tooClose == 0, "同键重按间隔 ≥10ms", tooClose + " 处过近");
+
+        // 最关键的顺序约束：每次音符键按下时，修饰键状态必须与指法一致
+        var state = new bool[3];
+        var noteIndex = 0;
+        var mismatch = 0;
+        foreach (var act in acts)
+        {
+            if (act.Kind == DeltaHarmonica.Input.ActKind.MouseDown) state[act.Mouse] = true;
+            else if (act.Kind == DeltaHarmonica.Input.ActKind.MouseUp) state[act.Mouse] = false;
+            else if (act.Kind == DeltaHarmonica.Input.ActKind.KeyDown)
+            {
+                var want = timeline.Notes[noteIndex].Fingering;
+                var wantLeft = want.OctaveModifier < 0;
+                var wantRight = want.OctaveModifier > 0;
+                var wantMiddle = want.Sharp;
+                if (state[0] != wantLeft || state[2] != wantRight || state[1] != wantMiddle) mismatch++;
+                if (act.Key != want.Base.Key) mismatch++;
+                noteIndex++;
+            }
+        }
+        Check(mismatch == 0, "按下瞬间的修饰键与键位完全正确", mismatch + " 处不符");
+
+        Check(warnings.Count == 0, "没有时序告警", string.Join(" | ", warnings));
+    }
+
+    // ── 8. 整曲离线渲染 ───────────────────────────────────────
+    private static void TestRenderSong(Score score)
+    {
+        Console.WriteLine("[8] 整曲渲染");
+        var fingering = FingeringOptimizer.Assign(score.Notes);
+        var timeline = Timeline.Build(score, fingering);
+        var player = new PreviewPlayer();
+        player.Load(timeline.Notes, 0);
+        player.Play();
+
+        var seconds = timeline.TotalMs / 1000.0 + 0.3;
+        var total = (int)(seconds * PreviewPlayer.SampleRate);
+        var buffer = new float[total];
+        var read = 0;
+        while (read < total)
+        {
+            read += player.Read(buffer, read, Math.Min(4096, total - read));
+        }
+
+        var rms = Rms(buffer.Select(x => (double)x).ToArray());
+        Check(rms > 0.02, "整曲有声音", rms.ToString("0.0000"));
+
+        // 每个音的起音点都应该有能量（检测是否有音被吞掉）
+        var missing = 0;
+        foreach (var note in timeline.Notes)
+        {
+            var start = (int)(note.StartMs / 1000.0 * PreviewPlayer.SampleRate);
+            var window = (int)(0.05 * PreviewPlayer.SampleRate);
+            var end = Math.Min(buffer.Length, start + window);
+            if (end <= start) continue;
+            var local = 0.0;
+            for (var i = start; i < end; i++) local += buffer[i] * buffer[i];
+            if (Math.Sqrt(local / (end - start)) < 0.005) missing++;
+        }
+        Check(missing == 0, "没有音的起音是静音", missing.ToString());
+
+        // 逐个音核对：渲染出来的音高必须就是谱面上的音高
+        var wrongPitch = 0;
+        foreach (var note in timeline.Notes.Take(24))
+        {
+            var offsetMs = Math.Max(15.0, Math.Min(40.0, note.HoldMs * 0.35));
+            var windowMs = Math.Max(18.0, Math.Min(70.0, note.HoldMs * 0.5));
+            var start = (int)((note.StartMs + offsetMs) / 1000.0 * PreviewPlayer.SampleRate);
+            var window = (int)(windowMs / 1000.0 * PreviewPlayer.SampleRate);
+            if (start + window >= buffer.Length || note.HoldMs < 30) continue;
+            var slice = new double[window];
+            for (var i = 0; i < window; i++) slice[i] = buffer[start + i];
+
+            var expectedFreq = HarmonicaMap.Frequency(note.Pitch);
+            var bestPitch = note.Pitch;
+            var bestPower = -1.0;
+            for (var p = note.Pitch - 2; p <= note.Pitch + 2; p++)
+            {
+                if (!HarmonicaMap.IsPlayable(p)) continue;
+                var power = Goertzel(slice, HarmonicaMap.Frequency(p), windowMs / 1000.0);
+                if (power > bestPower) { bestPower = power; bestPitch = p; }
+            }
+            if (bestPitch != note.Pitch) wrongPitch++;
+        }
+        Check(wrongPitch == 0, "渲染音高与谱面一致", wrongPitch + " 个不符");
+
+        // 音与音之间的留白应该是安静的（gap 生效）
+        var noisyGaps = 0;
+        for (var i = 0; i < timeline.Notes.Count - 1; i++)
+        {
+            var gapStart = timeline.Notes[i].EndMs + 5;
+            var gapEnd = timeline.Notes[i + 1].StartMs - 8;
+            if (gapEnd - gapStart < 12) continue;
+            var s0 = (int)(gapStart / 1000.0 * PreviewPlayer.SampleRate);
+            var s1 = (int)(gapEnd / 1000.0 * PreviewPlayer.SampleRate);
+            if (s1 >= buffer.Length || s1 <= s0) continue;
+            var local = 0.0;
+            for (var k = s0; k < s1; k++) local += buffer[k] * buffer[k];
+            if (Math.Sqrt(local / (s1 - s0)) > 0.03) noisyGaps++;
+        }
+        Check(noisyGaps == 0, "音间留白安静", noisyGaps + " 处未静音");
+
+        var outPath = Path.Combine(AppContext.BaseDirectory, "render_jiahao.wav");
+        WriteWav(outPath, buffer, PreviewPlayer.SampleRate);
+        Console.WriteLine($"      RMS {rms:0.000} · 峰值 {buffer.Max(Math.Abs):0.000} · 输出 {outPath}");
+    }
+
+    // ── 开发期工具：曲谱 → wav ────────────────────────────────
+    private static void RenderScoreToWav(string scorePath, string wavPath)
+    {
+        var text = File.ReadAllText(scorePath);
+        var parsed = ScoreParser.Parse(text, Path.GetFileNameWithoutExtension(scorePath));
+        var fingering = FingeringOptimizer.Assign(parsed.Score.Notes);
+        var timeline = Timeline.Build(parsed.Score, fingering);
+
+        var player = new PreviewPlayer();
+        player.Load(timeline.Notes, 0);
+        player.Play();
+        var total = (int)((timeline.TotalMs / 1000.0 + 0.3) * PreviewPlayer.SampleRate);
+        var buffer = new float[total];
+        var read = 0;
+        while (read < total) read += player.Read(buffer, read, Math.Min(4096, total - read));
+        WriteWav(wavPath, buffer, PreviewPlayer.SampleRate);
+
+        Console.WriteLine($"曲名      : {parsed.Score.Title}");
+        Console.WriteLine($"BPM       : {parsed.Score.Bpm:0.##}   音间隔 {parsed.Score.GapMs}ms");
+        Console.WriteLine($"音符数    : {parsed.Score.Notes.Count}（时间轴 {timeline.Notes.Count}）");
+        Console.WriteLine($"时长      : {timeline.TotalMs / 1000.0:0.0}s");
+        Console.WriteLine($"时值集合  : {string.Join(" ", parsed.Score.Notes.Select(x => x.DurationBeat).Distinct().OrderBy(x => x).Select(x => x.ToString("0.###")))}");
+        Console.WriteLine($"输出      : {wavPath}（{new FileInfo(wavPath).Length / 1024} KB）");
+        foreach (var w in parsed.Warnings.Concat(timeline.Warnings)) Console.WriteLine("提示      : " + w);
+    }
+
+    private static void WriteWav(string path, float[] samples, int sampleRate)
+    {
+        using var stream = File.Create(path);
+        using var writer = new BinaryWriter(stream);
+        var dataBytes = samples.Length * 2;
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(36 + dataBytes);
+        writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)1);
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * 2);
+        writer.Write((short)2);
+        writer.Write((short)16);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(dataBytes);
+        foreach (var s in samples)
+        {
+            writer.Write((short)Math.Clamp((int)(s * 32000), short.MinValue, short.MaxValue));
+        }
+    }
+
+    // ── 工具 ─────────────────────────────────────────────────
+    private static string? FindScore(string name)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "DeltaHarmonica", "scores", name);
+            if (File.Exists(candidate)) return candidate;
+            var direct = Path.Combine(dir.FullName, "scores", name);
+            if (File.Exists(direct)) return direct;
+        }
+        return null;
+    }
+
+    /// <summary>手写一个最小 SMF：4 个四分音符，120BPM。</summary>
+    private static byte[] BuildTestMidi()
+    {
+        var track = new List<byte>();
+        void VarInt(int value)
+        {
+            if (value < 0x80) { track.Add((byte)value); return; }
+            var stack = new Stack<byte>();
+            stack.Push((byte)(value & 0x7F));
+            value >>= 7;
+            while (value > 0)
+            {
+                stack.Push((byte)((value & 0x7F) | 0x80));
+                value >>= 7;
+            }
+            while (stack.Count > 0) track.Add(stack.Pop());
+        }
+
+        // tempo 500000us + track name
+        VarInt(0); track.AddRange([0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
+        var name = Encoding.ASCII.GetBytes("MELODY");
+        VarInt(0); track.AddRange([0xFF, 0x03, (byte)name.Length]);
+        track.AddRange(name);
+
+        var pitches = new[] { 60, 62, 64, 67 };
+        foreach (var pitch in pitches)
+        {
+            VarInt(0); track.AddRange([0x90, (byte)pitch, 0x60]);
+            VarInt(480); track.AddRange([0x80, (byte)pitch, 0x40]);   // 四分音符后松键
+        }
+        VarInt(0); track.AddRange([0xFF, 0x2F, 0x00]);
+
+        var bytes = new List<byte>();
+        bytes.AddRange(Encoding.ASCII.GetBytes("MThd"));
+        bytes.AddRange([0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]); // format 0, 1 track, 480 ppq
+        bytes.AddRange(Encoding.ASCII.GetBytes("MTrk"));
+        var len = track.Count;
+        bytes.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
+        bytes.AddRange(track);
+        return bytes.ToArray();
+    }
+}

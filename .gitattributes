@@ -1,0 +1,15 @@
+# 统一换行，避免 Windows / macOS 协作时整文件 diff
+* text=auto
+
+*.cs       text diff=csharp
+*.csproj   text
+*.slnx     text
+*.md       text
+*.txt      text
+*.json     text
+*.yml      text
+
+*.png      binary
+*.wav      binary
+*.exe      binary
+*.zip      binary

@@ -1,0 +1,1042 @@
+using System.Runtime.InteropServices;
+using DeltaHarmonica.Audio;
+using DeltaHarmonica.Core;
+using DeltaHarmonica.Input;
+
+namespace DeltaHarmonica.UI;
+
+public sealed class MainForm : Form
+{
+    private const int WmHotkey = 0x0312;
+    private const int HkStart = 0x2001;
+    private const int HkStop = 0x2002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private readonly AudioOutput _audio = new();
+    private readonly GamePlayer _game = new();
+    private readonly List<LibItem> _items = [];
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
+
+    private Score _score = new();
+    private TimelineResult _timeline = new();
+    private FingeringResult _fingering = new();
+    private int _transpose;
+    private bool _suppressUi;
+    private bool _previewing;
+    private bool _paused;
+    private string _scoresRoot = "";
+
+    private ListBox _songList = null!;
+    private NoteStrip _strip = null!;
+    private KeyMapPanel _keymap = null!;
+    private Label _lblTitle = null!;
+    private Label _lblMeta = null!;
+    private Label _lblWarn = null!;
+    private Label _lblTime = null!;
+    private Label _lblState = null!;
+    private TextBox _log = null!;
+    private Button _btnPlay = null!;
+    private Button _btnPreviewStop = null!;
+    private Button _btnGame = null!;
+    private Button _btnGameStop = null!;
+    private NumericUpDown _numBpm = null!;
+    private NumericUpDown _numGap = null!;
+    private NumericUpDown _numTranspose = null!;
+    private NumericUpDown _numCountdown = null!;
+    private CheckBox _chkLoop = null!;
+    private CheckBox _chkDry = null!;
+    private CheckBox _chkHotkey = null!;
+    private TrackBar _trkVolume = null!;
+    private TrackBar _trkBright = null!;
+    private TrackBar _trkBreath = null!;
+    private TrackBar _trkVibrato = null!;
+
+    public MainForm()
+    {
+        Theme.InitFonts();
+        Text = "三角洲口琴工坊 · Delta Harmonica Studio";
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        Font = Theme.Font(9);
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(1260, 800);
+        MinimumSize = new Size(980, 620);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        KeyPreview = true;
+
+        BuildUi();
+        ApplySynthSettings();   // 让滑块初值和合成参数保持一致，避免"界面看着 30、实际还在用旧值"
+
+        _scoresRoot = ResolveScoresRoot();
+        ReloadLibrary();
+
+        _timer.Tick += Timer_Tick;
+        _timer.Start();
+
+        _game.Log += AppendLog;
+        _game.Finished += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(() =>
+            {
+                _btnGame.Enabled = true;
+                _btnGameStop.Enabled = false;
+                UpdateStateLabel();
+            }));
+        };
+
+        _audio.Player.Finished += () =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(OnPreviewFinished));
+        };
+
+        Load += (_, _) =>
+        {
+            RegisterHotkeys();
+            UpdateStateLabel();
+            AppendLog($"曲谱目录：{_scoresRoot}");
+            if (!_audio.Available) AppendLog("未找到可用音频设备，试听将没有声音（演奏功能不受影响）");
+            if (_items.Count > 1) _songList.SelectedIndex = 1;
+            // 启动自检（放在载入默认曲谱之后统计）：必须是 0。
+            // 非 0 说明程序在没演奏的情况下碰了系统键鼠，桌面会冒出右键菜单。
+            AppendLog($"启动完成，键鼠注入计数 = {InputSender.SentCount}");
+        };
+
+        FormClosing += (_, _) =>
+        {
+            UnregisterHotkeys();
+            _timer.Stop();
+            _game.Stop();
+            _audio.Dispose();
+        };
+    }
+
+    // ────────────────────────────── UI ──────────────────────────────
+
+    private void BuildUi()
+    {
+        var top = BuildTopBar();
+        var left = BuildLeftPanel();
+        var right = BuildRightPanel();
+        var center = BuildCenter();
+
+        Controls.Add(center);
+        Controls.Add(right);
+        Controls.Add(left);
+        Controls.Add(top);
+    }
+
+    private Panel BuildTopBar()
+    {
+        var panel = new Panel { Dock = DockStyle.Top, Height = 58, BackColor = Theme.Panel, Padding = new Padding(16, 0, 16, 0) };
+
+        var title = new Label
+        {
+            Text = "三角洲口琴工坊",
+            Font = Theme.Font(13, FontStyle.Bold),
+            ForeColor = Theme.Accent,
+            AutoSize = true,
+            Location = new Point(16, 9),
+        };
+        var sub = new Label
+        {
+            Text = "MIDI → 游戏键位 → 自实现合成试听 · 严格按 C3–C#6 全半音键位映射",
+            Font = Theme.Font(8.5f),
+            ForeColor = Theme.TextDim,
+            AutoSize = true,
+            Location = new Point(17, 33),
+        };
+
+        _lblState = new Label
+        {
+            Text = "",
+            Font = Theme.Font(8.5f),
+            ForeColor = Theme.TextDim,
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleRight,
+            Dock = DockStyle.Right,
+            Width = 420,
+        };
+
+        panel.Controls.Add(_lblState);
+        panel.Controls.Add(title);
+        panel.Controls.Add(sub);
+        return panel;
+    }
+
+    private Panel BuildLeftPanel()
+    {
+        var panel = new Panel
+        {
+            Dock = DockStyle.Left,
+            Width = 306,
+            BackColor = Theme.Panel,
+            Padding = new Padding(12, 8, 12, 10),
+        };
+
+        var head = new Label
+        {
+            Text = "曲库",
+            Dock = DockStyle.Top,
+            Height = 26,
+            Font = Theme.Font(10, FontStyle.Bold),
+            ForeColor = Theme.Text,
+        };
+
+        var buttons = new Panel { Dock = DockStyle.Bottom, Height = 88 };
+        var btnMidi = MakeButton("导入 MIDI", 0, 4, 130, 34);
+        btnMidi.Click += (_, _) => ImportMidi();
+        var btnText = MakeButton("导入曲谱", 138, 4, 130, 34);
+        btnText.Click += (_, _) => ImportScoreText();
+        var btnFolder = MakeButton("打开曲谱目录", 0, 46, 130, 34);
+        btnFolder.Click += (_, _) => OpenScoresFolder();
+        var btnRefresh = MakeButton("刷新", 138, 46, 130, 34);
+        btnRefresh.Click += (_, _) => ReloadLibrary();
+        buttons.Controls.AddRange([btnMidi, btnText, btnFolder, btnRefresh]);
+
+        _songList = new ListBox
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Panel,
+            ForeColor = Theme.Text,
+            BorderStyle = BorderStyle.None,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 42,
+            IntegralHeight = false,
+        };
+        _songList.DrawItem += SongList_DrawItem;
+        _songList.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressUi) return;
+            if (_songList.SelectedIndex < 0 || _songList.SelectedIndex >= _items.Count) return;
+            LoadItem(_items[_songList.SelectedIndex]);
+        };
+
+        var spacer = new Panel { Dock = DockStyle.Top, Height = 4 };
+
+        panel.Controls.Add(_songList);
+        panel.Controls.Add(buttons);
+        panel.Controls.Add(spacer);
+        panel.Controls.Add(head);
+        return panel;
+    }
+
+    private Panel BuildCenter()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(0) };
+
+        var header = new Panel { Dock = DockStyle.Top, Height = 84, BackColor = Theme.Bg, Padding = new Padding(16, 8, 16, 0) };
+        _lblTitle = new Label
+        {
+            Text = "未载入曲谱",
+            Font = Theme.Font(12.5f, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            AutoSize = true,
+            Location = new Point(16, 6),
+        };
+        _lblMeta = new Label
+        {
+            Text = "",
+            Font = Theme.Font(8.5f),
+            ForeColor = Theme.TextDim,
+            AutoSize = true,
+            Location = new Point(17, 32),
+        };
+        _lblWarn = new Label
+        {
+            Text = "",
+            Font = Theme.Font(8f),
+            ForeColor = Theme.Warn,
+            AutoSize = false,
+            Height = 18,
+            Width = 700,
+            Location = new Point(17, 56),
+            AutoEllipsis = true,
+        };
+        header.Controls.AddRange([_lblTitle, _lblMeta, _lblWarn]);
+
+        var transport = BuildTransport();
+
+        _strip = new NoteStrip { Dock = DockStyle.Fill };
+        _strip.SeekRequested += (_, ms) =>
+        {
+            if (_timeline.Notes.Count == 0) return;
+            _audio.Player.Seek(ms / 1000.0);
+            _lblTime.Text = FormatTime(ms, _timeline.TotalMs);
+        };
+
+        _log = new TextBox
+        {
+            Dock = DockStyle.Bottom,
+            Height = 96,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = Color.FromArgb(16, 20, 25),
+            ForeColor = Color.FromArgb(146, 164, 178),
+            BorderStyle = BorderStyle.None,
+            Font = Theme.Mono(8.5f),
+        };
+
+        panel.Controls.Add(_strip);
+        panel.Controls.Add(transport);
+        panel.Controls.Add(_log);
+        panel.Controls.Add(header);
+        return panel;
+    }
+
+    private Panel BuildTransport()
+    {
+        var panel = new Panel { Dock = DockStyle.Bottom, Height = 104, BackColor = Theme.Panel, Padding = new Padding(16, 8, 16, 8) };
+
+        _btnPlay = MakeButton("▶ 试听", 0, 6, 108, 36, primary: true);
+        _btnPlay.Click += (_, _) => TogglePreview();
+
+        _btnPreviewStop = MakeButton("■ 停止", 116, 6, 84, 36);
+        _btnPreviewStop.Click += (_, _) => StopPreview();
+
+        _chkLoop = new CheckBox
+        {
+            Text = "循环",
+            Location = new Point(212, 14),
+            AutoSize = true,
+            ForeColor = Theme.TextDim,
+            FlatStyle = FlatStyle.Flat,
+        };
+        _chkLoop.CheckedChanged += (_, _) => _audio.Player.Loop = _chkLoop.Checked;
+
+        var lblBpm = MakeCaption("BPM", 292, 12);
+        _numBpm = new NumericUpDown
+        {
+            Location = new Point(332, 8),
+            Width = 66,
+            Minimum = 20,
+            Maximum = 600,
+            Value = 120,
+            BackColor = Theme.PanelAlt,
+            ForeColor = Theme.Text,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = Theme.Mono(9),
+        };
+        _numBpm.ValueChanged += (_, _) =>
+        {
+            if (_suppressUi) return;
+            _score.Bpm = (double)_numBpm.Value;
+            Rebuild(fullReload: false);
+        };
+
+        var lblGap = MakeCaption("音间隔 ms", 410, 12);
+        _numGap = new NumericUpDown
+        {
+            Location = new Point(482, 8),
+            Width = 60,
+            Minimum = 5,
+            Maximum = 400,
+            Value = 30,
+            BackColor = Theme.PanelAlt,
+            ForeColor = Theme.Text,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = Theme.Mono(9),
+        };
+        _numGap.ValueChanged += (_, _) =>
+        {
+            if (_suppressUi) return;
+            _score.GapMs = (int)_numGap.Value;
+            Rebuild(fullReload: false);
+        };
+
+        var lblTr = MakeCaption("移调", 552, 12);
+        _numTranspose = new NumericUpDown
+        {
+            Location = new Point(586, 8),
+            Width = 56,
+            Minimum = -24,
+            Maximum = 24,
+            Value = 0,
+            BackColor = Theme.PanelAlt,
+            ForeColor = Theme.Text,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = Theme.Mono(9),
+        };
+        _numTranspose.ValueChanged += (_, _) =>
+        {
+            if (_suppressUi) return;
+            _transpose = (int)_numTranspose.Value;
+            Rebuild(fullReload: false);
+        };
+
+        _lblTime = new Label
+        {
+            Text = "00:00.0 / 00:00.0",
+            Location = new Point(0, 56),
+            AutoSize = true,
+            Font = Theme.Mono(9),
+            ForeColor = Theme.TextDim,
+        };
+
+        var hint = new Label
+        {
+            Text = "空格 暂停/继续 · Esc 停止 · 点谱面跳转 · Ctrl+滚轮缩放 · 字母 = 游戏键",
+            Location = new Point(150, 57),
+            AutoSize = true,
+            Font = Theme.Font(8),
+            ForeColor = Theme.TextDim,
+        };
+
+        panel.Controls.AddRange([_btnPlay, _btnPreviewStop, _chkLoop, lblBpm, _numBpm, lblGap, _numGap, lblTr, _numTranspose, _lblTime, hint]);
+        return panel;
+    }
+
+    private Panel BuildRightPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Right, Width = 344, BackColor = Theme.Panel, Padding = new Padding(14, 8, 14, 10) };
+
+        var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, AutoScroll = true };
+
+        // ── 演奏 ──
+        body.Controls.Add(SectionLabel("游戏内演奏", 0, 4));
+
+        _btnGame = MakeButton("开始演奏  F6", 0, 26, 150, 36, primary: true);
+        _btnGame.Click += (_, _) => StartGame();
+        _btnGameStop = MakeButton("停止  F8", 162, 26, 148, 36, danger: true);
+        _btnGameStop.Enabled = false;
+        _btnGameStop.Click += (_, _) => StopGame();
+
+        body.Controls.Add(_btnGame);
+        body.Controls.Add(_btnGameStop);
+
+        var lblCd = MakeCaption("倒计时", 0, 74);
+        _numCountdown = new NumericUpDown
+        {
+            Location = new Point(52, 70),
+            Width = 52,
+            Minimum = 0,
+            Maximum = 10,
+            Value = 3,
+            BackColor = Theme.PanelAlt,
+            ForeColor = Theme.Text,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = Theme.Mono(9),
+        };
+        var lblSec = MakeCaption("秒", 108, 74);
+
+        _chkDry = new CheckBox
+        {
+            Text = "仅测试（不发按键）",
+            Location = new Point(146, 72),
+            AutoSize = true,
+            ForeColor = Theme.TextDim,
+        };
+        _chkDry.CheckedChanged += (_, _) => _game.DryRun = _chkDry.Checked;
+
+        _chkHotkey = new CheckBox
+        {
+            Text = "启用全局热键 F6 / F8",
+            Location = new Point(0, 100),
+            AutoSize = true,
+            ForeColor = Theme.TextDim,
+            Checked = true,
+        };
+        _chkHotkey.CheckedChanged += (_, _) =>
+        {
+            if (_chkHotkey.Checked) RegisterHotkeys();
+            else UnregisterHotkeys();
+        };
+
+        var tip = new Label
+        {
+            Text = "演奏前：游戏里取出口琴，点开始后有倒计时。\n游戏建议无边框窗口；如游戏以管理员运行，本程序也要管理员。",
+            Location = new Point(0, 126),
+            Size = new Size(310, 40),
+            Font = Theme.Font(8),
+            ForeColor = Theme.TextDim,
+        };
+
+        body.Controls.AddRange([lblCd, _numCountdown, lblSec, _chkDry, _chkHotkey, tip]);
+
+        // ── 音色（合成参数）──
+        body.Controls.Add(SectionLabel("音色（实时合成，非录音）", 0, 172));
+        _trkVolume = AddSlider(body, "音量", 196, 0);
+        _trkBright = AddSlider(body, "明亮", 226, 1);
+        _trkBreath = AddSlider(body, "气声", 256, 2);
+        _trkVibrato = AddSlider(body, "颤音", 286, 3);
+
+        // ── 键位表 ──
+        body.Controls.Add(SectionLabel("键位对照（点格子试听）", 0, 318));
+        _keymap = new KeyMapPanel
+        {
+            Location = new Point(0, 342),
+            Size = new Size(312, 132),
+        };
+        _keymap.NoteClicked += (_, pitch) =>
+        {
+            // 只发一个独立单音，不去碰主谱的播放/暂停状态
+            _audio.Player.Audition(pitch, 0.7);
+            _keymap.SetActive(HarmonicaMap.FingeringsFor(pitch).FirstOrDefault());
+            AppendLog($"试听单音 {HarmonicaMap.NoteName(pitch)}（{HarmonicaMap.JianpuName(pitch)}）");
+        };
+        body.Controls.Add(_keymap);
+
+        panel.Controls.Add(body);
+        return panel;
+    }
+
+    private static Label SectionLabel(string text, int x, int y) => new()
+    {
+        Text = text,
+        Location = new Point(x, y),
+        AutoSize = true,
+        Font = Theme.Font(9.5f, FontStyle.Bold),
+        ForeColor = Theme.Accent,
+    };
+
+    private static Label MakeCaption(string text, int x, int y) => new()
+    {
+        Text = text,
+        Location = new Point(x, y),
+        AutoSize = true,
+        ForeColor = Theme.TextDim,
+        Font = Theme.Font(8.5f),
+    };
+
+    private TrackBar AddSlider(Panel parent, string name, int y, int index)
+    {
+        var label = new Label
+        {
+            Text = name,
+            Location = new Point(0, y + 4),
+            AutoSize = true,
+            ForeColor = Theme.TextDim,
+            Font = Theme.Font(8.5f),
+        };
+        var track = new TrackBar
+        {
+            Location = new Point(48, y - 2),
+            Width = 200,
+            Minimum = 0,
+            Maximum = 100,
+            TickStyle = TickStyle.None,
+            Value = index switch { 0 => 25, 1 => 55, 2 => 45, _ => 35 },
+            BackColor = Theme.Panel,
+        };
+        var value = new Label
+        {
+            Text = track.Value.ToString(),
+            Location = new Point(256, y + 4),
+            AutoSize = true,
+            ForeColor = Theme.Text,
+            Font = Theme.Mono(8.5f),
+        };
+        track.ValueChanged += (_, _) =>
+        {
+            value.Text = track.Value.ToString();
+            ApplySynthSettings();
+        };
+        parent.Controls.Add(label);
+        parent.Controls.Add(track);
+        parent.Controls.Add(value);
+        return track;
+    }
+
+    private static Button MakeButton(string text, int x, int y, int w, int h, bool primary = false, bool danger = false)
+    {
+        var button = new Button
+        {
+            Text = text,
+            Location = new Point(x, y),
+            Size = new Size(w, h),
+            FlatStyle = FlatStyle.Flat,
+            Font = Theme.Font(9.5f, FontStyle.Bold),
+            BackColor = primary ? Theme.Accent : danger ? Color.FromArgb(58, 30, 32) : Theme.PanelAlt,
+            ForeColor = primary ? Color.FromArgb(12, 16, 12) : danger ? Theme.Danger : Theme.Text,
+            Cursor = Cursors.Hand,
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(214, 250, 118) : Color.FromArgb(40, 50, 60);
+        button.FlatAppearance.MouseDownBackColor = primary ? Theme.AccentDark : Theme.Border;
+        return button;
+    }
+
+    private void SongList_DrawItem(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= _items.Count) return;
+        var item = _items[e.Index];
+        var selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        using (var bg = new SolidBrush(selected ? Color.FromArgb(38, 48, 58) : Theme.Panel))
+        {
+            e.Graphics.FillRectangle(bg, e.Bounds);
+        }
+        if (selected)
+        {
+            using var bar = new SolidBrush(Theme.Accent);
+            e.Graphics.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + 4, 3, e.Bounds.Height - 8);
+        }
+
+        using var titleFont = Theme.Font(9.5f, selected ? FontStyle.Bold : FontStyle.Regular);
+        using var bodyFont = Theme.Font(8f);
+        using var titleBrush = new SolidBrush(selected ? Theme.Text : Color.FromArgb(206, 218, 228));
+        using var bodyBrush = new SolidBrush(Theme.TextDim);
+
+        var titleRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 4, e.Bounds.Width - 20, 20);
+        e.Graphics.DrawString(item.Title, titleFont, titleBrush, titleRect);
+
+        var sub = item.Subtitle;
+        var subRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 23, e.Bounds.Width - 20, 16);
+        e.Graphics.DrawString(sub, bodyFont, bodyBrush, subRect);
+    }
+
+    // ────────────────────────────── 曲库 ──────────────────────────────
+
+    private enum LibKind { Text, Midi, Scale }
+
+    private sealed class LibItem
+    {
+        public LibKind Kind;
+        public string Title = "";
+        public string Path = "";
+        public string Subtitle => Kind switch
+        {
+            LibKind.Midi => "MIDI · " + System.IO.Path.GetFileName(Path),
+            LibKind.Scale => "内置 · 全音域 48–85 半音阶",
+            _ => "文本曲谱 · " + System.IO.Path.GetFileName(Path),
+        };
+        public override string ToString() => Title;
+    }
+
+    private static string ResolveScoresRoot()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var candidates = new[]
+        {
+            System.IO.Path.Combine(baseDir, "scores"),
+            System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "scores"),
+            System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "..", "scores"),
+        };
+        foreach (var candidate in candidates)
+        {
+            var full = System.IO.Path.GetFullPath(candidate);
+            if (Directory.Exists(full)) return full;
+        }
+        var created = System.IO.Path.Combine(baseDir, "scores");
+        Directory.CreateDirectory(created);
+        return created;
+    }
+
+    private void ReloadLibrary()
+    {
+        var keep = _songList.SelectedIndex;
+        _items.Clear();
+        _items.Add(new LibItem { Kind = LibKind.Scale, Title = "音阶自检 · C3–C#6 全半音" });
+
+        if (Directory.Exists(_scoresRoot))
+        {
+            foreach (var file in Directory.GetFiles(_scoresRoot, "*.txt").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                _items.Add(new LibItem
+                {
+                    Kind = LibKind.Text,
+                    Title = System.IO.Path.GetFileNameWithoutExtension(file),
+                    Path = file,
+                });
+            }
+            foreach (var ext in new[] { "*.mid", "*.midi" })
+            {
+                foreach (var file in Directory.GetFiles(_scoresRoot, ext).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    _items.Add(new LibItem
+                    {
+                        Kind = LibKind.Midi,
+                        Title = System.IO.Path.GetFileNameWithoutExtension(file),
+                        Path = file,
+                    });
+                }
+            }
+        }
+
+        _suppressUi = true;
+        _songList.BeginUpdate();
+        _songList.Items.Clear();
+        foreach (var item in _items) _songList.Items.Add(item);
+        _songList.EndUpdate();
+        _suppressUi = false;
+
+        if (keep >= 0 && keep < _items.Count)
+        {
+            _songList.SelectedIndex = keep;
+        }
+    }
+
+    private void LoadItem(LibItem item)
+    {
+        try
+        {
+            switch (item.Kind)
+            {
+                case LibKind.Scale:
+                    ApplyScore(ScoreFactory.ScaleTest(), []);
+                    break;
+                case LibKind.Text:
+                    LoadTextScore(item.Path);
+                    break;
+                case LibKind.Midi:
+                    ImportMidiFile(item.Path);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog("载入失败：" + ex.Message);
+            MessageBox.Show(this, ex.Message, "载入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void LoadTextScore(string path)
+    {
+        var text = File.ReadAllText(path);
+        var result = ScoreParser.Parse(text, System.IO.Path.GetFileNameWithoutExtension(path));
+        result.Score.SourcePath = path;
+        ApplyScore(result.Score, result.Warnings);
+    }
+
+    private void ImportScoreText()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Filter = "曲谱文本 (*.txt)|*.txt|所有文件 (*.*)|*.*",
+            Title = "导入曲谱文本",
+            InitialDirectory = _scoresRoot,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        LoadTextScore(dialog.FileName);
+        AppendLog($"已导入 {System.IO.Path.GetFileName(dialog.FileName)}");
+    }
+
+    private void ImportMidi()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Filter = "MIDI (*.mid;*.midi)|*.mid;*.midi|所有文件 (*.*)|*.*",
+            Title = "导入 MIDI",
+            InitialDirectory = _scoresRoot,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        ImportMidiFile(dialog.FileName);
+    }
+
+    private void ImportMidiFile(string path)
+    {
+        var song = MidiSong.Load(path);
+        if (song.Tracks.Count == 0)
+        {
+            MessageBox.Show(this, "这个 MIDI 里没有音轨。", "导入失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var picker = new MidiTrackDialog(song, System.IO.Path.GetFileNameWithoutExtension(path));
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+
+        var imported = MidiImporter.Import(song, picker.SelectedTrack, picker.Bpm, _score.GapMs, picker.Transpose);
+        imported.Score.SourcePath = path;
+        ApplyScore(imported.Score, imported.Warnings);
+        AppendLog($"已导入 MIDI：{System.IO.Path.GetFileName(path)} · 音轨 {picker.SelectedTrack}");
+    }
+
+    private void OpenScoresFolder()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _scoresRoot,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppendLog("打开目录失败：" + ex.Message);
+        }
+    }
+
+    // ────────────────────────────── 曲谱管线 ──────────────────────────────
+
+    private void ApplyScore(Score score, IEnumerable<string> warnings)
+    {
+        StopPreview();
+        StopGame();
+
+        _score = score;
+        _transpose = 0;
+
+        _suppressUi = true;
+        _numBpm.Value = (decimal)Math.Clamp(score.Bpm, 20, 600);
+        _numGap.Value = Math.Clamp(score.GapMs, 5, 400);
+        _numTranspose.Value = 0;
+        _suppressUi = false;
+
+        Rebuild(fullReload: true);
+
+        foreach (var warning in warnings) AppendLog("提示：" + warning);
+    }
+
+    private void Rebuild(bool fullReload)
+    {
+        _fingering = FingeringOptimizer.Assign(_score.Notes, _transpose);
+        _timeline = Timeline.Build(_score, _fingering);
+
+        _strip.SetScore(_timeline.Notes, _score.BeatMs, _timeline.TotalMs);
+        _audio.Player.Load(_timeline.Notes, 0);
+        _previewing = false;
+        _paused = false;
+        _btnPlay.Text = "▶ 试听";
+
+        _lblTitle.Text = _score.Title;
+        var dur = _timeline.TotalMs / 1000.0;
+        _lblMeta.Text =
+            $"{_score.Bpm:0.##} BPM · {_timeline.Notes.Count} 音 · 时长 {TimeSpan.FromSeconds(dur):m\\:ss\\.f} · " +
+            $"音间隔 {_score.GapMs}ms · 修饰键切换 {_fingering.ModifierChanges} 次" +
+            (_transpose != 0 ? $" · 移调 {_transpose:+0;-0}" : "") +
+            (_score.Notes.Count != _timeline.Notes.Count ? $" · {_score.Notes.Count - _timeline.Notes.Count} 音超出音域被舍弃" : "");
+
+        var warn = _timeline.Warnings.Concat(_fingering.Unplayable.Count > 0
+            ? [$"{_fingering.Unplayable.Count} 个音无法在口琴上发出（C3–C#6 之外）"]
+            : []).ToList();
+        _lblWarn.Text = warn.Count == 0 ? "" : "⚠ " + string.Join("；", warn.Take(2));
+        _lblTime.Text = FormatTime(0, _timeline.TotalMs);
+        _keymap.SetActive(_timeline.Notes.Count > 0 ? _timeline.Notes[0].Fingering : null);
+
+        UpdateStateLabel();
+    }
+
+    private static string FormatTime(double ms, double totalMs)
+    {
+        string F(double v)
+        {
+            var t = TimeSpan.FromMilliseconds(Math.Max(0, v));
+            return $"{(int)t.TotalMinutes:00}:{t.Seconds:00}.{t.Milliseconds / 100}";
+        }
+        return $"{F(ms)} / {F(totalMs)}";
+    }
+
+    private void UpdateStateLabel()
+    {
+        var elevated = InputSender.IsElevated();
+        var mode = _game.IsRunning ? "演奏中" : _previewing ? (_paused ? "试听暂停" : "试听中") : "待命";
+        _lblState.Text = $"{mode}   ·   {(elevated ? "管理员" : "普通权限")}   ·   F6 开始 / F8 停止";
+        _lblState.ForeColor = _game.IsRunning ? Theme.Accent : Theme.TextDim;
+    }
+
+    // ────────────────────────────── 试听 ──────────────────────────────
+
+    private void TogglePreview()
+    {
+        if (_timeline.Notes.Count == 0)
+        {
+            MessageBox.Show(this, "当前曲谱没有可演奏的音。", "无法试听", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        // 没有可用音频设备时，播放器不会有人来拉数据，状态会永远停在"播放中"。
+        // 这里直接拦住，避免界面卡在一个假装在放的状态里。
+        if (!_audio.Available)
+        {
+            AppendLog("没有可用音频设备，试听无法出声；演奏功能不受影响");
+            MessageBox.Show(this,
+                "没有找到可用的音频输出设备（声卡被独占或未启用）。\n演奏功能不受影响，可以先测演奏。",
+                "无法试听", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (_game.IsRunning) StopGame();
+
+        if (_previewing)
+        {
+            if (_paused)
+            {
+                _audio.Player.Play();
+                _paused = false;
+                _btnPlay.Text = "⏸ 暂停";
+            }
+            else
+            {
+                _audio.Player.PausePlayback();
+                _paused = true;
+                _btnPlay.Text = "▶ 继续";
+            }
+            UpdateStateLabel();
+            return;
+        }
+
+        _audio.Player.Loop = _chkLoop.Checked;
+        _audio.Player.Load(_timeline.Notes, 0);
+        _audio.Player.Play();
+        _previewing = true;
+        _paused = false;
+        _btnPlay.Text = "⏸ 暂停";
+        UpdateStateLabel();
+    }
+
+    private void StopPreview()
+    {
+        if (!_previewing) return;
+        _audio.Player.Stop();
+        _previewing = false;
+        _paused = false;
+        _btnPlay.Text = "▶ 试听";
+        _lblTime.Text = FormatTime(0, _timeline.TotalMs);
+        UpdateStateLabel();
+    }
+
+    private void OnPreviewFinished()
+    {
+        _previewing = false;
+        _paused = false;
+        _btnPlay.Text = "▶ 试听";
+        _lblTime.Text = FormatTime(_timeline.TotalMs, _timeline.TotalMs);
+        UpdateStateLabel();
+    }
+
+    private void Timer_Tick(object? sender, EventArgs e)
+    {
+        if (_timeline.Notes.Count == 0) return;
+
+        var ms = _audio.Player.PositionSec * 1000;
+        _strip.SetPosition(ms);
+        _lblTime.Text = FormatTime(ms, _timeline.TotalMs);
+
+        if (_previewing && !_paused)
+        {
+            var index = Timeline.IndexAt(_timeline.Notes, ms);
+            if (index >= 0 && index < _timeline.Notes.Count)
+            {
+                _keymap.SetActive(_timeline.Notes[index].Fingering);
+            }
+        }
+    }
+
+    private void ApplySynthSettings()
+    {
+        _audio.Player.Settings.Volume = _trkVolume.Value / 100.0;
+        _audio.Player.Settings.Brightness = _trkBright.Value / 100.0;
+        _audio.Player.Settings.Breath = _trkBreath.Value / 100.0;
+        _audio.Player.Settings.Vibrato = _trkVibrato.Value / 100.0;
+    }
+
+    // ────────────────────────────── 演奏 ──────────────────────────────
+
+    private void StartGame()
+    {
+        if (_game.IsRunning) return;
+        if (_timeline.Notes.Count == 0)
+        {
+            AppendLog("没有可演奏的音，先载入曲谱");
+            return;
+        }
+        if (_previewing) StopPreview();
+
+        _game.DryRun = _chkDry.Checked;
+        _btnGame.Enabled = false;
+        _btnGameStop.Enabled = true;
+        _game.Start(_timeline.Notes, (double)_numCountdown.Value);
+        UpdateStateLabel();
+    }
+
+    private void StopGame()
+    {
+        // GamePlayer.Stop() 现在只在真演奏/真有键按着时才动系统输入，空闲调用不产生任何注入
+        _game.Stop();
+        _btnGame.Enabled = true;
+        _btnGameStop.Enabled = false;
+        UpdateStateLabel();
+    }
+
+    /// <summary>开发期核对：把当前界面画成 PNG。</summary>
+    public void CaptureTo(string path)
+    {
+        using var bitmap = new Bitmap(Width, Height);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            g.Clear(Theme.Bg);
+        }
+        DrawToBitmap(bitmap, new Rectangle(0, 0, Width, Height));
+        bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+    }
+
+    // ────────────────────────────── 杂项 ──────────────────────────────
+
+    private void RegisterHotkeys()
+    {
+        if (!_chkHotkey.Checked) return;
+        UnregisterHotkeys();
+        var okStart = RegisterHotKey(Handle, HkStart, 0, 0x75); // F6
+        var okStop = RegisterHotKey(Handle, HkStop, 0, 0x77);   // F8
+        if (!okStart) AppendLog("F6 全局热键注册失败（可能被其他程序占用），仍可用界面按钮");
+        if (!okStop) AppendLog("F8 全局热键注册失败（可能被其他程序占用），仍可用界面按钮");
+    }
+
+    private void UnregisterHotkeys()
+    {
+        try
+        {
+            UnregisterHotKey(Handle, HkStart);
+            UnregisterHotKey(Handle, HkStop);
+        }
+        catch
+        {
+            // 忽略
+        }
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        // 试听中才拦截，避免抢走输入框里的空格
+        if (_previewing)
+        {
+            if (keyData == Keys.Space)
+            {
+                TogglePreview();   // 暂停 / 继续
+                return true;
+            }
+            if (keyData == Keys.Escape)
+            {
+                StopPreview();
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmHotkey)
+        {
+            var id = m.WParam.ToInt32();
+            if (id == HkStart && _chkHotkey.Checked) StartGame();
+            else if (id == HkStop && _chkHotkey.Checked) StopGame();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private void AppendLog(string message)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action<string>(AppendLog), message);
+            return;
+        }
+        var line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+        _log.AppendText(line + Environment.NewLine);
+        if (_log.Lines.Length > 400)
+        {
+            var lines = _log.Lines;
+            _log.Lines = lines.Skip(lines.Length - 300).ToArray();
+        }
+    }
+}

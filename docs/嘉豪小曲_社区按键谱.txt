@@ -1,0 +1,8 @@
+@format=DHScore/1
+@title=嘉豪小曲 (TAKEDISKRUSH!)
+@bpm=150
+@gap=30
+@source=社区通行按键谱 C-C XCBVC-CC XBNXC-CC XCBVCVCC 两遍；节拍按 4/4 拍网格推定，非官方谱面
+
+C- C 0 | X C B V | C- C C | X B N X | C- C C | X C B V | C V C C
+C- C 0 | X C B V | C- C C | X B N X | C- C C | X C B V | C V C C
