@@ -6,7 +6,7 @@
 
 导一份谱子进去，先在电脑上听一遍，再让它到游戏里一个音不差地吹出来。
 
-Windows 10 / 11 · .NET 10 · 单个 exe，不装不改
+Windows 10 / 11 · .NET 10 · 免安装，不写注册表
 
 </div>
 
@@ -34,8 +34,8 @@ TDHP 做的事很直白：**你给谱子，它替你按键。**
 
 | 下载 | 大小 | 适合谁 | 代价 |
 | --- | --- | --- | --- |
-| `TDHP-v0.1.0-win-x64-framework.zip` | 约 0.3 MB | **推荐**，绝大多数人 | 要先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0)（一次，微软官方，约 55 MB） |
-| `TDHP-v0.1.0-win-x64-standalone.zip` | 约 48 MB | 不想装任何东西 | 首次启动慢 1–2 秒（要自解压） |
+| `TDHP-v0.1.0-win-x64-framework.zip` | 345 KB | **推荐**，绝大多数人 | 要先装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0)（一次，微软官方，约 55 MB） |
+| `TDHP-v0.1.0-win-x64-standalone.zip` | 42 MB | 不想装任何东西 | 首次启动慢 1–2 秒（要自解压） |
 
 两个解压方式一样：**整个文件夹解压出来**，双击 `DeltaHarmonica.exe`。
 
