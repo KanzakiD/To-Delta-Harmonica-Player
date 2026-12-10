@@ -1,8 +1,10 @@
 <div align="center">
 
-# TDHP · To-Delta-Harmonica-Player
+# TO系列-三角洲口琴播放器
 
 **《三角洲行动》口琴自动演奏工具（项目测试中）**
+
+仓库名 `To-Delta-Harmonica-Player`，简称 TDHP。
 
 Windows 10 / 11 · .NET 10 · 免安装，不写注册表
 
@@ -317,7 +319,7 @@ git clone https://github.com/KanzakiD/To-Delta-Harmonica-Player.git
 cd To-Delta-Harmonica-Player
 dotnet build -c Release
 
-# 自检，275 项，不发声，不发送键鼠事件
+# 自检，284 项，不发声，不发送键鼠事件
 dotnet run --project tests/CoreTests/CoreTests.csproj -c Release
 ```
 

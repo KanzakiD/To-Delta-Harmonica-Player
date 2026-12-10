@@ -8,9 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DeltaHarmonica</AssemblyName>
     <RootNamespace>DeltaHarmonica</RootNamespace>
-    <Product>三角洲口琴工坊</Product>
-    <AssemblyTitle>三角洲口琴工坊</AssemblyTitle>
-    <Version>0.1.0</Version>
+    <Product>TO系列-三角洲口琴播放器</Product>
+    <AssemblyTitle>TO系列-三角洲口琴播放器</AssemblyTitle>
+    <Version>0.1.1</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>

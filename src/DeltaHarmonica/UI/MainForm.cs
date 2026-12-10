@@ -51,15 +51,15 @@ public sealed class MainForm : Form
     private CheckBox _chkLoop = null!;
     private CheckBox _chkDry = null!;
     private CheckBox _chkHotkey = null!;
-    private TrackBar _trkVolume = null!;
-    private TrackBar _trkBright = null!;
-    private TrackBar _trkBreath = null!;
-    private TrackBar _trkVibrato = null!;
+    private SliderRow _trkVolume = null!;
+    private SliderRow _trkBright = null!;
+    private SliderRow _trkBreath = null!;
+    private SliderRow _trkVibrato = null!;
 
     public MainForm()
     {
         Theme.InitFonts();
-        Text = "三角洲口琴工坊 · Delta Harmonica Studio";
+        Text = "TO系列-三角洲口琴播放器";
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.Font(9);
@@ -138,7 +138,7 @@ public sealed class MainForm : Form
 
         var title = new Label
         {
-            Text = "三角洲口琴工坊",
+            Text = "TO系列-三角洲口琴播放器",
             Font = Theme.Font(13, FontStyle.Bold),
             ForeColor = Theme.Accent,
             AutoSize = true,
@@ -505,43 +505,22 @@ public sealed class MainForm : Form
         Font = Theme.Font(8.5f),
     };
 
-    private TrackBar AddSlider(Panel parent, string name, int y, int index)
+    /// <summary>
+    /// 添加一行滑块。行高固定 30px，与行距相等，相邻行不会互相覆盖。
+    /// 初值必须在挂事件之前设置，否则构造期就会触发一次 ApplySynthSettings。
+    /// </summary>
+    private SliderRow AddSlider(Panel parent, string name, int y, int index)
     {
-        var label = new Label
+        var row = new SliderRow
         {
-            Text = name,
-            Location = new Point(0, y + 4),
-            AutoSize = true,
-            ForeColor = Theme.TextDim,
-            Font = Theme.Font(8.5f),
-        };
-        var track = new TrackBar
-        {
-            Location = new Point(48, y - 2),
-            Width = 200,
-            Minimum = 0,
-            Maximum = 100,
-            TickStyle = TickStyle.None,
+            Caption = name,
+            Location = new Point(0, y),
+            Size = new Size(312, 30),
             Value = index switch { 0 => 25, 1 => 55, 2 => 45, _ => 35 },
-            BackColor = Theme.Panel,
         };
-        var value = new Label
-        {
-            Text = track.Value.ToString(),
-            Location = new Point(256, y + 4),
-            AutoSize = true,
-            ForeColor = Theme.Text,
-            Font = Theme.Mono(8.5f),
-        };
-        track.ValueChanged += (_, _) =>
-        {
-            value.Text = track.Value.ToString();
-            ApplySynthSettings();
-        };
-        parent.Controls.Add(label);
-        parent.Controls.Add(track);
-        parent.Controls.Add(value);
-        return track;
+        row.ValueChanged += (_, _) => ApplySynthSettings();
+        parent.Controls.Add(row);
+        return row;
     }
 
     private static Button MakeButton(string text, int x, int y, int w, int h, bool primary = false, bool danger = false)
@@ -954,6 +933,21 @@ public sealed class MainForm : Form
         _btnGame.Enabled = true;
         _btnGameStop.Enabled = false;
         UpdateStateLabel();
+    }
+
+    /// <summary>
+    /// 开发期核对：抓取窗口在屏幕上的真实像素。
+    /// 与 <see cref="CaptureTo"/> 的区别是走屏幕合成结果，能反映原生控件的实际遮挡与裁切。
+    /// </summary>
+    public void CaptureScreen(string path)
+    {
+        var rect = Bounds;
+        using var bitmap = new Bitmap(rect.Width, rect.Height);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+        }
+        bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     /// <summary>开发期核对：把当前界面画成 PNG。</summary>

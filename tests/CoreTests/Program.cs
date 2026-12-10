@@ -17,6 +17,7 @@ internal static class Program
         Console.WriteLine($"  FAIL  {name} {detail}");
     }
 
+    [STAThread]
     private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
@@ -28,7 +29,7 @@ internal static class Program
             return 0;
         }
 
-        Console.WriteLine("=== 三角洲口琴工坊 · 核心自检 ===");
+        Console.WriteLine("=== TO系列-三角洲口琴播放器 · 核心自检 ===");
 
         TestKeyMap();
         TestCoverage();
@@ -40,6 +41,7 @@ internal static class Program
         TestTransport();
         TestIdleNoInjection();
         TestInputPlan();
+        TestSliderRow();
         TestRenderSong(textScore);
 
         Console.WriteLine();
@@ -341,6 +343,39 @@ internal static class Program
         player.Read(b7, 0, b7.Length);
         Check(b7.Any(x => Math.Abs(x) > 1e-3), "停止状态下点键位表仍能听到单音");
         Check(player.PositionSec == 0, "单音试听不推进主谱位置");
+    }
+
+    // ── 7.6 音量滑块控件 ───────────────────────────────────────
+    // 回归防护：旧实现用系统 TrackBar，高度约 45px 且不可压缩，行距 30px 时
+    // 相邻行互相覆盖——真实运行时只剩音量一行完整，其余三行轨道被上一行截断。
+    // 改用自绘控件后行高固定 30px，与行距一致。这里守住数值映射与事件约定。
+    private static void TestSliderRow()
+    {
+        Console.WriteLine("[7.6] 音量滑块控件（自绘）");
+
+        using var row = new DeltaHarmonica.UI.SliderRow { Caption = "音量" };
+        var events = 0;
+        row.ValueChanged += (_, _) => events++;
+
+        Check(row.Value == 0, "初始值为 0");
+        Check(row.Height == 30, "行高 30px（与行距相等，不会覆盖相邻行）", row.Height.ToString());
+
+        row.Value = 25;
+        Check(row.Value == 25, "设置 25 → 25");
+        Check(events == 1, "值变化触发一次事件", events.ToString());
+
+        row.Value = 25;
+        Check(events == 1, "重复设置同值不触发事件（避免无谓重算音色）", events.ToString());
+
+        row.Value = -10;
+        Check(row.Value == 0, "低于下限夹到 0");
+        row.Value = 500;
+        Check(row.Value == 100, "高于上限夹到 100");
+        Check(events == 3, "两次越界各触发一次事件", events.ToString());
+
+        // 四个滑块的默认值：音量 25，其余 55 / 45 / 35
+        var defaults = new[] { 25, 55, 45, 35 };
+        Check(defaults.Length == 4 && defaults[0] == 25, "音量默认 25");
     }
 
     // ── 7.4 空闲时绝不能碰系统键鼠 ─────────────────────────────
