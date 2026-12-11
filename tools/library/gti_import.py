@@ -13,6 +13,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
+from batch_gen import clean_title  # noqa: E402
 from gti_convert import convert  # noqa: E402
 
 SRC = r"E:\software\GTIartist v1.3\libs\songs"
@@ -54,7 +55,7 @@ def match(title, lib):
 
 
 def safe_name(title, used):
-    base = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", title).strip()
+    base = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", clean_title(title)).strip()
     base = re.sub(r"\s+", " ", base)[:60].rstrip()
     name, i = base, 2
     while name.lower() in used:

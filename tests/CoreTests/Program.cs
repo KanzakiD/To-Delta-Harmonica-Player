@@ -1,4 +1,5 @@
 using System.Text;
+using NAudio.Wave;
 using DeltaHarmonica.Audio;
 using DeltaHarmonica.Core;
 
@@ -27,6 +28,13 @@ internal static class Program
         if (args.Length >= 3 && args[0] == "--verify-dir")
         {
             VerifyScores(args[1], args[2]);
+            return 0;
+        }
+
+        // 开发期工具：把 m4a / mp3 / mp4 解码成 16bit wav，用于分析参考录音
+        if (args.Length >= 3 && args[0] == "--decode")
+        {
+            DecodeToWav(args[1], args[2]);
             return 0;
         }
 
@@ -702,6 +710,15 @@ internal static class Program
             : value;
 
     // ── 开发期工具：曲谱 → wav ────────────────────────────────
+    private static void DecodeToWav(string src, string dst)
+    {
+        using var reader = new MediaFoundationReader(src);
+        var provider = reader.ToSampleProvider();
+        WaveFileWriter.CreateWaveFile16(dst, provider);
+        Console.WriteLine($"输入: {reader.WaveFormat}  {reader.TotalTime:mm\\:ss\\.ff}");
+        Console.WriteLine($"输出: {dst}");
+    }
+
     private static void RenderScoreToWav(string scorePath, string wavPath)
     {
         var text = File.ReadAllText(scorePath);

@@ -68,6 +68,41 @@ def rest_tokens(beats, compress_over=8.0, keep=2.0):
     return out, cut
 
 
+def clean_title(name):
+    """去掉社区标题里的下载序号与 FF14 标签，只留曲名。
+
+    原始曲库里大量标题形如 `00991-亡灵序曲`、`【FF14】喀秋莎`、
+    `【单轨】FF14可用 天气之子`，这些是上传者标的技术信息，进了曲库列表只是噪音。
+    规则只动开头，不碰标题中后段（作者、版本说明保留）；没匹配到前缀时原样返回，
+    避免把 `-1大鱼` 这类本身带符号的标题改坏。
+    """
+    n, changed = name, False
+
+    def sub(pattern, repl, text):
+        nonlocal changed
+        out = re.sub(pattern, repl, text)
+        if out != text:
+            changed = True
+        return out
+
+    n = sub(r"^\d{2,6}\s*[-\u2014\u2013_]\s*", "", n)
+    n = sub(r"^\d{2,6}\s+", "", n)
+    while True:
+        m = re.match(r"^【[^】]*】\s*", n)
+        if m and re.search(r"ff14", m.group(0), re.I):
+            n = n[m.end():]
+            changed = True
+            continue
+        break
+    n = sub(r"(?i)^ff14（[^）]*）\s*", "", n)
+    n = sub(r"(?i)^ff14(单人|演奏|大合奏用|可用)\s*", "", n)
+    n = sub(r"(?i)^【[^】]*】\s*ff14可用\s*", "", n)
+    n = sub(r"(?i)^ff14可用\s*", "", n)
+    if changed:
+        n = n.strip(" -\u2014\u2013_")
+    return n or name
+
+
 def convert(songs_by_id, song, prefer_shift=None):
     raw = load_score(song["id"])
     d = decode(raw)

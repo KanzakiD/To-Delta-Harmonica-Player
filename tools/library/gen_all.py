@@ -12,7 +12,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-from batch_gen import convert  # noqa: E402
+from batch_gen import clean_title, convert  # noqa: E402
 
 WORK = os.path.join(ROOT, "work")
 REPO_SCORES = os.path.abspath(os.path.join(ROOT, "..", "..", "src", "DeltaHarmonica", "scores"))
@@ -22,7 +22,7 @@ EXCLUDE_TITLE_WORDS = ("春日影", "雨爱")
 
 
 def safe_name(title, author, used):
-    base = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", title).strip()
+    base = re.sub(r'[\\/:*?"<>|\r\n\t]', " ", clean_title(title)).strip()
     base = re.sub(r"\s+", " ", base)
     base = base[:60].rstrip()
     if author and author.strip() and author.strip() not in base:

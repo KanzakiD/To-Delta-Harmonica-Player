@@ -1,5 +1,5 @@
 @format=DHScore/1
-@title=-NEO SKY, NEO MAP! (エンディング主題歌)(TV size)
+@title=-NEO SKY, NEO MAP! (エンディング主題歌)(TV size) - 虹ヶ咲学園スクールアイドル同好会
 @bpm=141.5
 @gap=25
 @source=DFH 公开曲库 score/kvlJV7G22djF · 作者 虹ヶ咲学園スクールアイドル同好会 · 上传者 山鬼止风 · 原谱 240 音 / 141.5 BPM
