@@ -9,6 +9,12 @@ publish/
 *.suo
 .vs/
 
+# 曲库工具的中转数据（缓存，可重新生成）
+tools/library/work/
+
+# 开发期临时截图（根目录）
+/*.png
+
 # 文档配图的中间产物
 preview/*.wav
 shot*.png

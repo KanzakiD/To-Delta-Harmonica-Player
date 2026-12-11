@@ -19,7 +19,9 @@ public sealed class MainForm : Form
 
     private readonly AudioOutput _audio = new();
     private readonly GamePlayer _game = new();
-    private readonly List<LibItem> _items = [];
+    private readonly List<LibItem> _items = [];      // 当前列表里显示的（过滤后）
+    private readonly List<LibItem> _allItems = [];   // 曲库全量
+    private TextBox _search = null!;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
 
     private Score _score = new();
@@ -102,7 +104,9 @@ public sealed class MainForm : Form
             UpdateStateLabel();
             AppendLog($"曲谱目录：{_scoresRoot}");
             if (!_audio.Available) AppendLog("未找到可用音频设备，试听将没有声音（演奏功能不受影响）");
-            if (_items.Count > 1) _songList.SelectedIndex = 1;
+            var builtInIndex = _items.FindIndex(x => x.Title.StartsWith("嘉豪小曲", StringComparison.Ordinal));
+            if (builtInIndex >= 0) _songList.SelectedIndex = builtInIndex;
+            else if (_items.Count > 1) _songList.SelectedIndex = 1;
             // 启动自检（放在载入默认曲谱之后统计）：必须是 0。
             // 非 0 说明程序在没演奏的情况下碰了系统键鼠，桌面会冒出右键菜单。
             AppendLog($"启动完成，键鼠注入计数 = {InputSender.SentCount}");
@@ -189,6 +193,24 @@ public sealed class MainForm : Form
             ForeColor = Theme.Text,
         };
 
+        _search = new TextBox
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Theme.PanelAlt,
+            ForeColor = Theme.Text,
+            Font = Theme.Font(9f),
+            PlaceholderText = "搜索曲名或作者",
+        };
+        _search.TextChanged += (_, _) => ApplyFilter();
+        _search.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            if (_items.Count > 0) _songList.SelectedIndex = 0;
+        };
+
         var buttons = new Panel { Dock = DockStyle.Bottom, Height = 88 };
         var btnMidi = MakeButton("导入 MIDI", 0, 4, 130, 34);
         btnMidi.Click += (_, _) => ImportMidi();
@@ -222,6 +244,7 @@ public sealed class MainForm : Form
 
         panel.Controls.Add(_songList);
         panel.Controls.Add(buttons);
+        panel.Controls.Add(_search);
         panel.Controls.Add(spacer);
         panel.Controls.Add(head);
         return panel;
@@ -572,7 +595,7 @@ public sealed class MainForm : Form
 
     // ────────────────────────────── 曲库 ──────────────────────────────
 
-    private enum LibKind { Text, Midi, Scale }
+    private enum LibKind { Text, Midi, Scale, Empty }
 
     private sealed class LibItem
     {
@@ -581,9 +604,10 @@ public sealed class MainForm : Form
         public string Path = "";
         public string Subtitle => Kind switch
         {
-            LibKind.Midi => "MIDI · " + System.IO.Path.GetFileName(Path),
+            LibKind.Midi => "MIDI 文件",
             LibKind.Scale => "内置 · 全音域 48–85 半音阶",
-            _ => "文本曲谱 · " + System.IO.Path.GetFileName(Path),
+            LibKind.Empty => "换个关键字，或清空搜索框",
+            _ => "文本曲谱",
         };
         public override string ToString() => Title;
     }
@@ -609,15 +633,31 @@ public sealed class MainForm : Form
 
     private void ReloadLibrary()
     {
-        var keep = _songList.SelectedIndex;
-        _items.Clear();
-        _items.Add(new LibItem { Kind = LibKind.Scale, Title = "音阶自检 · C3–C#6 全半音" });
+        var keepPath = _songList.SelectedIndex >= 0 && _songList.SelectedIndex < _items.Count
+            ? _items[_songList.SelectedIndex].Path
+            : null;
+
+        _allItems.Clear();
+        _allItems.Add(new LibItem { Kind = LibKind.Scale, Title = "音阶自检 · C3–C#6 全半音" });
 
         if (Directory.Exists(_scoresRoot))
         {
-            foreach (var file in Directory.GetFiles(_scoresRoot, "*.txt").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            var texts = Directory.GetFiles(_scoresRoot, "*.txt")
+                .OrderBy(System.IO.Path.GetFileNameWithoutExtension, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            // 内置示例曲固定排在前面，方便首次使用直接试听
+            var builtIn = texts.FirstOrDefault(x =>
+                string.Equals(System.IO.Path.GetFileNameWithoutExtension(x), "嘉豪小曲", StringComparison.Ordinal));
+            if (builtIn is not null)
             {
-                _items.Add(new LibItem
+                texts.Remove(builtIn);
+                texts.Insert(0, builtIn);
+            }
+
+            foreach (var file in texts)
+            {
+                _allItems.Add(new LibItem
                 {
                     Kind = LibKind.Text,
                     Title = System.IO.Path.GetFileNameWithoutExtension(file),
@@ -626,15 +666,39 @@ public sealed class MainForm : Form
             }
             foreach (var ext in new[] { "*.mid", "*.midi" })
             {
-                foreach (var file in Directory.GetFiles(_scoresRoot, ext).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                foreach (var file in Directory.GetFiles(_scoresRoot, ext)
+                             .OrderBy(System.IO.Path.GetFileNameWithoutExtension, StringComparer.CurrentCultureIgnoreCase))
                 {
-                    _items.Add(new LibItem
+                    _allItems.Add(new LibItem
                     {
                         Kind = LibKind.Midi,
                         Title = System.IO.Path.GetFileNameWithoutExtension(file),
                         Path = file,
                     });
                 }
+            }
+        }
+
+        ApplyFilter(keepPath);
+    }
+
+    /// <summary>按搜索框内容过滤曲库。keepPath 用于尽量保持当前选中项。</summary>
+    private void ApplyFilter(string? keepPath = null)
+    {
+        var key = (_search?.Text ?? string.Empty).Trim();
+        if (keepPath is null && _songList.SelectedIndex >= 0 && _songList.SelectedIndex < _items.Count)
+        {
+            keepPath = _items[_songList.SelectedIndex].Path;
+        }
+
+        _items.Clear();
+        foreach (var item in _allItems)
+        {
+            if (key.Length == 0 ||
+                item.Title.Contains(key, StringComparison.CurrentCultureIgnoreCase) ||
+                item.Path.Contains(key, StringComparison.OrdinalIgnoreCase))
+            {
+                _items.Add(item);
             }
         }
 
@@ -645,10 +709,34 @@ public sealed class MainForm : Form
         _songList.EndUpdate();
         _suppressUi = false;
 
-        if (keep >= 0 && keep < _items.Count)
+        if (_items.Count == 0)
         {
-            _songList.SelectedIndex = keep;
+            // 空结果放一条占位，否则用户会以为列表坏了
+            _items.Add(new LibItem
+            {
+                Kind = LibKind.Empty,
+                Title = $"没有匹配「{key}」的曲目",
+            });
+            _suppressUi = true;
+            _songList.BeginUpdate();
+            _songList.Items.Clear();
+            foreach (var item in _items) _songList.Items.Add(item);
+            _songList.EndUpdate();
+            _suppressUi = false;
+            _songList.SelectedIndex = 0;
+            return;
         }
+        var index = string.IsNullOrEmpty(keepPath) ? -1 : _items.FindIndex(x => x.Path == keepPath);
+        if (index >= 0)
+        {
+            _songList.SelectedIndex = index;
+            return;
+        }
+        // 有搜索词时选第一条结果；无搜索词时优先内置示例曲
+        var fallback = key.Length > 0
+            ? 0
+            : _items.FindIndex(x => x.Title.StartsWith("嘉豪小曲", StringComparison.Ordinal));
+        _songList.SelectedIndex = fallback >= 0 ? fallback : 0;
     }
 
     private void LoadItem(LibItem item)
@@ -657,6 +745,8 @@ public sealed class MainForm : Form
         {
             switch (item.Kind)
             {
+                case LibKind.Empty:
+                    return;
                 case LibKind.Scale:
                     ApplyScore(ScoreFactory.ScaleTest(), []);
                     break;
@@ -934,6 +1024,9 @@ public sealed class MainForm : Form
         _btnGameStop.Enabled = false;
         UpdateStateLabel();
     }
+
+    /// <summary>开发期核对：设置曲库搜索词（走与用户输入相同的事件链）。</summary>
+    public void SetSearchText(string text) => _search.Text = text;
 
     /// <summary>
     /// 开发期核对：抓取窗口在屏幕上的真实像素。

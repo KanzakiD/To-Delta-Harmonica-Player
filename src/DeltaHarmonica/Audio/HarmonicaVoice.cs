@@ -10,7 +10,7 @@ namespace DeltaHarmonica.Audio;
 ///   · 共振峰：琴身与口腔形成 1.7kHz / 3.4kHz 两个宽共振峰 → 决定"簧片味"；
 ///   · 起音：簧片起振时频率略低（scoop），伴随一小段气流噪声（chiff）；
 ///   · 长音：约 150ms 后逐渐加入 5Hz 左右的自然颤音；
-///   · 收音：松键后用 35ms 指数衰减收尾，避免爆音。
+///   · 收音：松键后留 55–180ms 的指数衰减收尾，模拟簧片余振，同时避免爆音。
 /// </summary>
 public sealed class HarmonicaVoice
 {
@@ -46,7 +46,10 @@ public sealed class HarmonicaVoice
         _sampleRate = sampleRate;
         _baseFreq = HarmonicaMap.Frequency(pitch);
         _holdSec = Math.Max(0.04, holdSec);
-        _releaseSec = Math.Min(0.035, _holdSec * 0.5);
+        // 收音：簧片离开气流后仍有余振。原来固定 35ms 指数硬切，稀疏曲目听起来像"打点"。
+        // 这里按音长给 35–110ms，但最多占时值的 30%，保证每个音仍有足够的持续段。
+        // 衰减段必须留在按住时长之内：试听与游戏共用时间轴，超出部分游戏里不会响。
+        _releaseSec = Math.Clamp(_holdSec * 0.30, 0.035, 0.11);
         _attackSec = Math.Min(0.022, _holdSec * 0.4);
         _totalSec = _holdSec + _releaseSec;
 

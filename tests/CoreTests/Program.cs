@@ -23,6 +23,13 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
 
         // 开发期工具：把任意曲谱文本渲成 wav，用来离线核对试听
+        // 开发期工具：批量解析一个目录下所有曲谱，输出 CSV，用于核对曲库入库质量
+        if (args.Length >= 3 && args[0] == "--verify-dir")
+        {
+            VerifyScores(args[1], args[2]);
+            return 0;
+        }
+
         if (args.Length >= 3 && args[0] == "--render")
         {
             RenderScoreToWav(args[1], args[2]);
@@ -42,6 +49,7 @@ internal static class Program
         TestIdleNoInjection();
         TestInputPlan();
         TestSliderRow();
+        TestLibrary();
         TestRenderSong(textScore);
 
         Console.WriteLine();
@@ -481,6 +489,51 @@ internal static class Program
         Check(warnings.Count == 0, "没有时序告警", string.Join(" | ", warnings));
     }
 
+    // ── 7.7 曲库完整性 ────────────────────────────────────────
+    // 曲库里的每个文件都必须能被解析出音符。批量入库时最容易出的问题是
+    // 个别文件格式不合法或音高全部越界，而它们只会在用户点开时才暴露。
+    private static void TestLibrary()
+    {
+        Console.WriteLine("[7.7] 曲库完整性");
+
+        var root = Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "src", "DeltaHarmonica", "scores");
+        root = Path.GetFullPath(root);
+        if (!Directory.Exists(root))
+        {
+            Check(false, "找到曲库目录", root);
+            return;
+        }
+
+        var files = Directory.GetFiles(root, "*.txt");
+        var fail = new List<string>();
+        var totalNotes = 0L;
+        var badRange = 0;
+        foreach (var file in files)
+        {
+            try
+            {
+                var parsed = ScoreParser.Parse(File.ReadAllText(file), Path.GetFileNameWithoutExtension(file));
+                if (parsed.Score.Notes.Count == 0)
+                {
+                    fail.Add($"{Path.GetFileName(file)}: 无音符");
+                    continue;
+                }
+                totalNotes += parsed.Score.Notes.Count;
+                if (parsed.Score.Notes.Any(n => !HarmonicaMap.IsPlayable(n.Pitch))) badRange++;
+            }
+            catch (Exception e)
+            {
+                fail.Add($"{Path.GetFileName(file)}: {e.GetType().Name}");
+            }
+        }
+
+        Check(files.Length >= 400, $"曲库曲目数 {files.Length}", files.Length.ToString());
+        Check(fail.Count == 0, "全部曲谱可解析且非空", string.Join(" | ", fail.Take(5)));
+        Check(badRange == 0, "没有曲谱含不可吹的音高", badRange + " 首越界");
+        Check(totalNotes > 100_000, $"曲库总音符 {totalNotes}", totalNotes.ToString());
+    }
+
     // ── 8. 整曲离线渲染 ───────────────────────────────────────
     private static void TestRenderSong(Score score)
     {
@@ -562,6 +615,53 @@ internal static class Program
         WriteWav(outPath, buffer, PreviewPlayer.SampleRate);
         Console.WriteLine($"      RMS {rms:0.000} · 峰值 {buffer.Max(Math.Abs):0.000} · 输出 {outPath}");
     }
+
+    // ── 开发期工具：批量解析曲库 → CSV ────────────────────────
+    private static void VerifyScores(string dir, string csvPath)
+    {
+        var files = Directory.GetFiles(dir, "*.txt").OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var sb = new StringBuilder();
+        sb.AppendLine("file,ok,bpm,notes,totalBeats,seconds,warnings");
+        var fail = 0;
+        var totalNotes = 0;
+        foreach (var file in files)
+        {
+            var name = Path.GetFileName(file);
+            try
+            {
+                var text = File.ReadAllText(file);
+                var parsed = ScoreParser.Parse(text, Path.GetFileNameWithoutExtension(file));
+                var fingering = FingeringOptimizer.Assign(parsed.Score.Notes);
+                var timeline = Timeline.Build(parsed.Score, fingering);
+                var warn = parsed.Warnings.Concat(timeline.Warnings).ToArray();
+                totalNotes += parsed.Score.Notes.Count;
+                if (parsed.Score.Notes.Count == 0) fail++;
+                sb.AppendLine(string.Join(",",
+                    Csv(name), parsed.Score.Notes.Count > 0 ? "1" : "0",
+                    parsed.Score.Bpm.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+                    parsed.Score.Notes.Count,
+                    parsed.Score.TotalBeats.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                    (timeline.TotalMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
+                    Csv(string.Join(" | ", warn))));
+            }
+            catch (Exception e)
+            {
+                fail++;
+                sb.AppendLine($"{Csv(name)},0,0,0,0,0,{Csv(e.GetType().Name + ": " + e.Message)}");
+            }
+        }
+        File.WriteAllText(csvPath, sb.ToString(), new UTF8Encoding(false));
+        Console.WriteLine($"目录      : {dir}");
+        Console.WriteLine($"文件数    : {files.Length}");
+        Console.WriteLine($"解析失败  : {fail}");
+        Console.WriteLine($"音符合计  : {totalNotes}");
+        Console.WriteLine($"输出      : {csvPath}");
+    }
+
+    private static string Csv(string value) =>
+        value.Contains(',') || value.Contains('"')
+            ? "\"" + value.Replace("\"", "\"\"") + "\""
+            : value;
 
     // ── 开发期工具：曲谱 → wav ────────────────────────────────
     private static void RenderScoreToWav(string scorePath, string wavPath)

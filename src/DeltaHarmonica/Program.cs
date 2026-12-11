@@ -27,11 +27,18 @@ internal static class Program
             return;
         }
 
+        // 验证曲库搜索：设置搜索词后抓真实屏幕
+        if (args.Length >= 3 && args[0] == "--shot-search")
+        {
+            RunScreenshot(args[2], realScreen: true, search: args[1]);
+            return;
+        }
+
         Application.Run(new MainForm());
     }
 
     /// <summary>开发期核对界面布局：把主窗体存成 PNG 后退出。</summary>
-    private static void RunScreenshot(string path, bool realScreen)
+    private static void RunScreenshot(string path, bool realScreen, string? search = null)
     {
         var form = new MainForm();
         form.Shown += (_, _) =>
@@ -39,6 +46,10 @@ internal static class Program
             if (realScreen)
             {
                 SetForegroundWindow(form.Handle);
+            }
+            if (!string.IsNullOrEmpty(search))
+            {
+                form.SetSearchText(search);
             }
 
             var timer = new System.Windows.Forms.Timer { Interval = realScreen ? 1400 : 1200 };
