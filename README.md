@@ -4,7 +4,7 @@
 
 **《三角洲行动》口琴自动演奏工具（项目测试中）**
 
-仓库名 `To-Delta-Harmonica-Player`，简称 TDHP。
+仓库名 `To-DeltaHarmonicaPlayer`，简称 TDHP。
 
 Windows 10 / 11 · .NET 10 · 免安装，不写注册表
 
@@ -47,7 +47,7 @@ TDHP 读取曲谱，生成每个音的按下时刻、保持时长和松开时刻
 
 ## 下载与安装
 
-在 [Releases](https://github.com/KanzakiD/To-Delta-Harmonica-Player/releases) 页面选择其中一个包：
+在 [Releases](https://github.com/KanzakiD/To-DeltaHarmonicaPlayer/releases) 页面选择其中一个包：
 
 | 文件 | 大小 | 前置条件 | 说明 |
 | --- | --- | --- | --- |
@@ -360,8 +360,8 @@ pitch = 60 + 键位半音 + 12 × 八度修饰 + (半音修饰 ? 1 : 0)
 需要 .NET 10 SDK。
 
 ```bash
-git clone https://github.com/KanzakiD/To-Delta-Harmonica-Player.git
-cd To-Delta-Harmonica-Player
+git clone https://github.com/KanzakiD/To-DeltaHarmonicaPlayer.git
+cd To-DeltaHarmonicaPlayer
 dotnet build -c Release
 
 # 自检，284 项，不发声，不发送键鼠事件
