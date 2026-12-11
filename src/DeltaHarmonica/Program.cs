@@ -34,11 +34,49 @@ internal static class Program
             return;
         }
 
+        // 验证滚轮滚动真的生效：向列表发真实 WM_MOUSEWHEEL 并读回位置
+        if (args.Length >= 1 && args[0] == "--wheel-test")
+        {
+            RunWheelTest();
+            return;
+        }
+
+        // 验证收藏筛选的选中态：切到收藏视图后抓真实屏幕
+        if (args.Length >= 2 && args[0] == "--shot-fav")
+        {
+            RunScreenshot(args[1], realScreen: true, favoritesOnly: true);
+            return;
+        }
+
         Application.Run(new MainForm());
     }
 
+    /// <summary>开发期自测：确认曲库列表能响应滚轮，滚动条跟随，边界正确。</summary>
+    private static void RunWheelTest()
+    {
+        var form = new MainForm();
+        form.Shown += (_, _) =>
+        {
+            var exit = 0;
+            try
+            {
+                foreach (var line in form.RunWheelSelfTest())
+                {
+                    Console.WriteLine(line);
+                    if (line.StartsWith("FAIL", StringComparison.Ordinal)) exit = 1;
+                }
+            }
+            finally
+            {
+                form.Close();
+            }
+            Environment.ExitCode = exit;
+        };
+        Application.Run(form);
+    }
+
     /// <summary>开发期核对界面布局：把主窗体存成 PNG 后退出。</summary>
-    private static void RunScreenshot(string path, bool realScreen, string? search = null)
+    private static void RunScreenshot(string path, bool realScreen, string? search = null, bool favoritesOnly = false)
     {
         var form = new MainForm();
         form.Shown += (_, _) =>
@@ -50,6 +88,10 @@ internal static class Program
             if (!string.IsNullOrEmpty(search))
             {
                 form.SetSearchText(search);
+            }
+            if (favoritesOnly)
+            {
+                form.SetFavoritesFilter(true);
             }
 
             var timer = new System.Windows.Forms.Timer { Interval = realScreen ? 1400 : 1200 };

@@ -57,6 +57,7 @@ internal static class Program
         TestIdleNoInjection();
         TestInputPlan();
         TestSliderRow();
+        TestDarkScrollBar();
         TestLibrary();
         TestFavorites();
         TestRenderSong(textScore);
@@ -360,6 +361,33 @@ internal static class Program
         player.Read(b7, 0, b7.Length);
         Check(b7.Any(x => Math.Abs(x) > 1e-3), "停止状态下点键位表仍能听到单音");
         Check(player.PositionSec == 0, "单音试听不推进主谱位置");
+    }
+
+    // ── 7.9 自绘滚动条几何 ─────────────────────────────────────
+    // 回归防护：原生 ListBox 滚动条由系统主题绘制，深色界面里是一条浅灰白竖条。
+    // 改成自绘后，滑块位置算错就会出现"滑块到底了但列表没到底"的错觉，这里守住换算边界。
+    private static void TestDarkScrollBar()
+    {
+        Console.WriteLine("[7.9] 自绘滚动条几何");
+        const int track = 336;
+
+        var (y0, h0) = DeltaHarmonica.UI.DarkScrollBar.ThumbGeometry(track, 535, 13, 0);
+        Check(y0 == 2, "首行时滑块贴轨道顶端（偏移等于内缩量）", y0.ToString());
+        Check(h0 >= 26, "滑块有最小高度，条目再多也不会细成一根线", h0.ToString());
+
+        var (yTop, _) = DeltaHarmonica.UI.DarkScrollBar.ThumbGeometry(track, 535, 13, 522);
+        Check(Math.Abs(yTop + h0 - (track + 2)) <= 1, "末行时滑块底边贴轨道底端",
+            $"{yTop}+{h0} vs {track + 2}");
+
+        var mid = DeltaHarmonica.UI.DarkScrollBar.ThumbGeometry(track, 535, 13, 261);
+        Check(mid.y > y0 && mid.y < yTop, "中间位置落在首末之间", mid.y.ToString());
+
+        var (_, hAll) = DeltaHarmonica.UI.DarkScrollBar.ThumbGeometry(track, 8, 13, 0);
+        Check(hAll == 0, "条目少于可见行时滑块高度为 0（不画滑块）", hAll.ToString());
+
+        // 可见行数占满时不应出现"1 行也要滚"的假溢出
+        var (_, hOne) = DeltaHarmonica.UI.DarkScrollBar.ThumbGeometry(track, 1, 13, 0);
+        Check(hOne == 0, "只有 1 条目时不画滑块", hOne.ToString());
     }
 
     // ── 7.6 音量滑块控件 ───────────────────────────────────────

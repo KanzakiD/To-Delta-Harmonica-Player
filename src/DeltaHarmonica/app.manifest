@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="DeltaHarmonica.app" />
+
+  <!--
+    需要管理员权限（requireAdministrator）。
+
+    本程序通过 SendInput 向游戏窗口发送键鼠事件。游戏一般以管理员权限运行，
+    Windows 的 UIPI 会拦截低完整性级别进程向高完整性窗口注入的输入，
+    结果就是"程序看着在跑，游戏里一个音都不响"。所以启动时就提权，
+    而不是在发送失败时再提示用户。
+
+    代价：每次启动都会弹一次 UAC，用户必须点"是"。这一点写在使用说明里。
+  -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <!-- 自带清单会覆盖 SDK 根据 ApplicationHighDpiMode 生成的默认清单，
+       所以 DPI 声明必须写在这里，否则高分屏下界面会按 96 DPI 缩放 -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

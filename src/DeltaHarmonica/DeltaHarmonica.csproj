@@ -10,11 +10,17 @@
     <RootNamespace>DeltaHarmonica</RootNamespace>
     <Product>TO系列-三角洲口琴播放器</Product>
     <AssemblyTitle>TO系列-三角洲口琴播放器</AssemblyTitle>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!--
+      只在 Release 构建里带管理员清单。Debug 构建保持普通权限，
+      因为开发期的截图与界面自测命令（shot-real / wheel-test）要直接跑 exe，
+      带 UAC 会让这些自动化命令卡在提权对话框上。
+    -->
+    <ApplicationManifest Condition="'$(Configuration)' == 'Release'">app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>

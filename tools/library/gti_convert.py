@@ -49,12 +49,45 @@ def estimate_bpm(onsets, lo=60.0, hi=180.0):
     return round(fine[1], 2), fine[0] / max(1, len(onsets))
 
 
+def drop_stray_leading_note(notes):
+    """剔除开头那个孤立的低音。
+
+    GTIartist 谱面里个别曲目的第一个音是转谱残留：起点 0 秒、音高比整曲中位低一个八度以上、
+    而且这个音高整曲只出现这一次。真人演奏的低音（伴奏、过门）会反复出现，
+    只有“一次 + 0 秒 + 低一大截”才是残留。三个条件同时成立才删，避免误删前奏的低音起手。
+    """
+    if len(notes) < 8:
+        return notes, 0
+    first = min(notes, key=lambda n: (n["start"], n["pitch"]))
+    if first["start"] > 0.05:
+        return notes, 0
+    pitches = sorted(n["pitch"] for n in notes)
+    if first["pitch"] > pitches[len(pitches) // 2] - 12:
+        return notes, 0
+    if sum(1 for n in notes if n["pitch"] == first["pitch"]) != 1:
+        return notes, 0
+    return [n for n in notes if n is not first], 1
+
+
+def fix_mojibake(text):
+    """曲库里有几个文件的轨道名是双重编码的（UTF-8 字节被按 Latin-1 存过一遍），
+    这里试着重解码一次；结果里出现中日韩字符才采用，否则原样返回。"""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        fixed = text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+    return fixed if any("\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" for ch in fixed) else text
+
+
 def convert(path):
     d = json.load(open(path, encoding="utf-8-sig"))
     notes = d.get("notes") or []
     if not notes:
         raise ValueError("no notes")
     tr, ns = pick_track(notes)
+    ns, stray = drop_stray_leading_note(ns)
     bpm, qerr = estimate_bpm([n["start"] for n in ns])
 
     # 同起点取最高音，与原程序的多声部策略一致
@@ -105,15 +138,16 @@ def convert(path):
         f"@title={title}\n"
         f"@bpm={bpm:g}\n"
         "@gap=25\n"
-        f"@source=GTIartist 谱面 {os.path.basename(path)} · 音轨 {src_tracks.get(str(tr), tr)} · "
+        f"@source=GTIartist 谱面 {os.path.basename(path)} · 音轨 {fix_mojibake(src_tracks.get(str(tr), str(tr)))} · "
         f"原谱 {len(notes)} 音 / 推定 {bpm:g} BPM\n"
         f"@note=按时秒反推 BPM 并量化到 1/4 拍；选取单音率最高的音轨；"
         + (f"八度折叠 {folded} 音；" if folded else "")
         + (f"压缩空档 {cut_total:g} 拍；" if cut_total else "")
+        + (f"剔除开头孤立低音 {stray} 个；" if stray else "")
         + f"舍弃 {dropped} 音\n"
         "\n"
     )
-    stats = dict(bpm=bpm, qerr=qerr, track=tr, notes=len(starts), src=len(notes),
+    stats = dict(bpm=bpm, qerr=qerr, track=tr, notes=len(starts), src=len(notes), stray=stray,
                  dropped=dropped, folded=folded, seconds=out_beats * 60 / bpm,
                  cut=cut_total, poly=1.0 - len({round(n["start"] * 1000) for n in ns}) / len(ns))
     return header + " ".join(tokens) + "\n", stats

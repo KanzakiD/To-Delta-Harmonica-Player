@@ -23,9 +23,11 @@ public sealed class MainForm : Form
     private readonly List<LibItem> _allItems = [];   // 曲库全量
     private readonly Favorites _favorites = new();
     private TextBox _search = null!;
-    private Button _btnFav = null!;
+    private Button _chipAll = null!;
+    private Button _chipFav = null!;
+    private DarkScrollBar _listScroll = null!;
     private bool _favOnly;
-    private const int FavStarWidth = 30;
+    private const int FavStarWidth = 36;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
 
     private Score _score = new();
@@ -37,7 +39,7 @@ public sealed class MainForm : Form
     private bool _paused;
     private string _scoresRoot = "";
 
-    private ListBox _songList = null!;
+    private NoScrollListBox _songList = null!;
     private NoteStrip _strip = null!;
     private KeyMapPanel _keymap = null!;
     private Label _lblTitle = null!;
@@ -111,6 +113,7 @@ public sealed class MainForm : Form
             var builtInIndex = _items.FindIndex(x => x.Title.StartsWith("嘉豪小曲", StringComparison.Ordinal));
             if (builtInIndex >= 0) _songList.SelectedIndex = builtInIndex;
             else if (_items.Count > 1) _songList.SelectedIndex = 1;
+            SyncListScroll();   // 构造期还没有窗口句柄，滚动条区间要在这里补一次
             // 启动自检（放在载入默认曲谱之后统计）：必须是 0。
             // 非 0 说明程序在没演奏的情况下碰了系统键鼠，桌面会冒出右键菜单。
             AppendLog($"启动完成，键鼠注入计数 = {InputSender.SentCount}");
@@ -215,20 +218,33 @@ public sealed class MainForm : Form
             if (_items.Count > 0) _songList.SelectedIndex = 0;
         };
 
-        // 搜索框右侧的收藏筛选。Dock 顺序：先给 Fill，再给 Right，Right 才会先占位
-        _btnFav = MakeButton("★ 收藏", 0, 0, 88, 26);
-        _btnFav.Dock = DockStyle.Right;
-        _btnFav.Font = Theme.Font(8.5f, FontStyle.Bold);
-        _btnFav.Click += (_, _) =>
-        {
-            _favOnly = !_favOnly;
-            UpdateFavButton();
-            ApplyFilter();
-        };
+        // 搜索框右侧的两个视图选项。「全部」与「★ 收藏」并排显示，当前项高亮，
+        // 单选语义：不需要用户去猜"再点一下会回到哪里"。
+        // Dock 顺序：后加入的先占位，所以按「搜索 → 间隙 → 全部 → 间隙 → 收藏」加入，
+        // 收藏落在最右。
+        _chipFav = MakeButton("★ 0", 0, 0, 56, 26);
+        _chipFav.Dock = DockStyle.Right;
+        _chipFav.Font = Theme.Font(8.5f, FontStyle.Bold);
+        _chipFav.Click += (_, _) => SetFavoritesOnly(true);
+
+        var chipGap = new Panel { Dock = DockStyle.Right, Width = 4, BackColor = Theme.Bg };
+
+        _chipAll = MakeButton("全部", 0, 0, 48, 26);
+        _chipAll.Dock = DockStyle.Right;
+        _chipAll.Font = Theme.Font(8.5f, FontStyle.Bold);
+        _chipAll.Click += (_, _) => SetFavoritesOnly(false);
+
+        // 未选中的格子必须有描边，否则深色底和面板同色，只剩悬空的文字，看不出可以点
+        foreach (var chip in new[] { _chipAll, _chipFav }) chip.FlatAppearance.BorderSize = 1;
+
+        var searchGap = new Panel { Dock = DockStyle.Right, Width = 4, BackColor = Theme.Bg };
 
         var searchRow = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Theme.Bg };
         searchRow.Controls.Add(_search);
-        searchRow.Controls.Add(_btnFav);
+        searchRow.Controls.Add(searchGap);
+        searchRow.Controls.Add(_chipAll);
+        searchRow.Controls.Add(chipGap);
+        searchRow.Controls.Add(_chipFav);
 
         var buttons = new Panel { Dock = DockStyle.Bottom, Height = 88 };
         var btnMidi = MakeButton("导入 MIDI", 0, 4, 130, 34);
@@ -241,7 +257,7 @@ public sealed class MainForm : Form
         btnRefresh.Click += (_, _) => ReloadLibrary();
         buttons.Controls.AddRange([btnMidi, btnText, btnFolder, btnRefresh]);
 
-        _songList = new ListBox
+        _songList = new NoScrollListBox
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Panel,
@@ -250,19 +266,34 @@ public sealed class MainForm : Form
             DrawMode = DrawMode.OwnerDrawFixed,
             ItemHeight = 42,
             IntegralHeight = false,
+            HorizontalScrollbar = false,
         };
         _songList.DrawItem += SongList_DrawItem;
         _songList.MouseClick += (_, e) => ToggleFavoriteAt(e.Location);
+        _songList.ScrollChanged += (_, _) => SyncListScroll();
+        _songList.Resize += (_, _) => SyncListScroll();
         _songList.SelectedIndexChanged += (_, _) =>
         {
+            SyncListScroll();
             if (_suppressUi) return;
             if (_songList.SelectedIndex < 0 || _songList.SelectedIndex >= _items.Count) return;
             LoadItem(_items[_songList.SelectedIndex]);
         };
 
+        _listScroll = new DarkScrollBar { Dock = DockStyle.Right };
+        _listScroll.Scrolled += (_, _) =>
+        {
+            _songList.ScrollToRow(_listScroll.TopIndex);
+            SyncListScroll();
+        };
+
+        var listHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel };
+        listHost.Controls.Add(_songList);
+        listHost.Controls.Add(_listScroll);
+
         var spacer = new Panel { Dock = DockStyle.Top, Height = 4 };
 
-        panel.Controls.Add(_songList);
+        panel.Controls.Add(listHost);
         panel.Controls.Add(buttons);
         panel.Controls.Add(searchRow);
         panel.Controls.Add(spacer);
@@ -618,9 +649,10 @@ public sealed class MainForm : Form
         if (item.Kind is LibKind.Text or LibKind.Midi)
         {
             var fav = _favorites.Contains(item.Title);
-            using var starFont = Theme.Font(10f);
-            using var starBrush = new SolidBrush(fav ? Theme.Warn : Color.FromArgb(72, 86, 98));
-            var starRect = new Rectangle(e.Bounds.Right - FavStarWidth - 4, e.Bounds.Y + 10, FavStarWidth, 22);
+            using var starFont = Theme.Font(14f);
+            using var starBrush = new SolidBrush(fav ? Theme.Warn : Color.FromArgb(96, 112, 126));
+            // 行高 42，星标占满整行高度并居中；14pt 的星形约 20px，肉眼一眼能分辨实心与空心
+            var starRect = new Rectangle(e.Bounds.Right - FavStarWidth - 2, e.Bounds.Y + 2, FavStarWidth, e.Bounds.Height - 4);
             using var fmt = new StringFormat
             {
                 Alignment = StringAlignment.Center,
@@ -651,11 +683,49 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// 把列表当前的行数、可见行数、首行同步给自绘滚动条。
+    /// 列表自己滚动（滚轮、方向键、选中项变化）时窗体会再次调用，
+    /// 所以两边不需要各存一份位置，滚动条只是显示器。
+    /// </summary>
+    private void SyncListScroll()
+    {
+        if (_listScroll is null || !_songList.IsHandleCreated) return;
+        var visible = _songList.ClientSize.Height / Math.Max(1, _songList.ItemHeight);
+        _listScroll.SetRange(_songList.Items.Count, Math.Max(1, visible), _songList.TopIndex);
+    }
+
+    private void SetFavoritesOnly(bool on)
+    {
+        if (_favOnly == on) return;
+        _favOnly = on;
+        UpdateFavButton();
+        ApplyFilter();
+    }
+
     private void UpdateFavButton()
     {
-        _btnFav.Text = _favorites.Count > 0 ? $"★ 收藏 {_favorites.Count}" : "★ 收藏";
-        _btnFav.BackColor = _favOnly ? Theme.Accent : Theme.PanelAlt;
-        _btnFav.ForeColor = _favOnly ? Color.FromArgb(12, 16, 12) : Theme.Text;
+        // 「全部」不带数量，避免 52px 宽度里塞进四位数被截断；「收藏」只显示数字。
+        _chipAll.Text = "全部";
+        _chipFav.Text = $"★ {_favorites.Count}";
+        StyleChip(_chipAll, !_favOnly);
+        StyleChip(_chipFav, _favOnly);
+    }
+
+    /// <summary>
+    /// 平铺按钮的背景色可以在运行时改，但 FlatAppearance 里的悬停与按下色不会跟着变，
+    /// 所以必须一并设置，否则选中态（亮底深字）悬停时会跳成深灰底 + 深字，字几乎看不见。
+    /// </summary>
+    private static void StyleChip(Button chip, bool selected)
+    {
+        chip.BackColor = selected ? Theme.Accent : Theme.PanelAlt;
+        chip.ForeColor = selected ? Color.FromArgb(12, 16, 12) : Theme.Text;
+        // 选中时边框与底色同色，视觉上不要一圈描边；未选中时用面板边框色勾出可点区域
+        chip.FlatAppearance.BorderColor = selected ? Theme.Accent : Theme.Border;
+        chip.FlatAppearance.MouseOverBackColor = selected
+            ? Color.FromArgb(214, 250, 118)
+            : Color.FromArgb(45, 57, 68);
+        chip.FlatAppearance.MouseDownBackColor = selected ? Theme.AccentDark : Theme.Border;
     }
 
     // ────────────────────────────── 曲库 ──────────────────────────────
@@ -780,6 +850,7 @@ public sealed class MainForm : Form
         foreach (var item in _items) _songList.Items.Add(item);
         _songList.EndUpdate();
         _suppressUi = false;
+        SyncListScroll();
 
         if (_items.Count == 0)
         {
@@ -798,6 +869,7 @@ public sealed class MainForm : Form
             foreach (var item in _items) _songList.Items.Add(item);
             _songList.EndUpdate();
             _suppressUi = false;
+            SyncListScroll();
             _songList.SelectedIndex = 0;
             return;
         }
@@ -1100,8 +1172,95 @@ public sealed class MainForm : Form
         UpdateStateLabel();
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>自绘滚动条当前的首行位置，供自测比对。</summary>
+    public int ScrollBarTop => _listScroll.TopIndex;
+
+    /// <summary>
+    /// 开发期自测：向列表窗口发真实 WM_MOUSEWHEEL，确认滚轮滚动生效、滚动条跟随、边界正确。
+    /// 用真实消息而不是直接改 TopIndex —— 后者绕过了消息处理，测不出“滚轮没反应”这类问题。
+    /// </summary>
+    public IReadOnlyList<string> RunWheelSelfTest()
+    {
+        const int WM_MOUSEWHEEL = 0x020A;
+        var lines = new List<string>();
+
+        void Wheel(int delta)
+        {
+            var wParam = (IntPtr)((delta & 0xFFFF) << 16);
+            SendMessage(_songList.Handle, WM_MOUSEWHEEL, wParam, IntPtr.Zero);
+        }
+
+        bool near(int a, int b) => Math.Abs(a - b) <= 1;
+
+        if (_songList.Items.Count <= _songList.VisibleRowCount)
+        {
+            lines.Add($"SKIP 条目 {_songList.Items.Count} 不足一屏 {_songList.VisibleRowCount}");
+            return lines;
+        }
+
+        _songList.ScrollToRow(0);
+        SyncListScroll();
+        var start = _songList.TopIndex;
+        lines.Add($"可见行 {_songList.VisibleRowCount} / 共 {_songList.Items.Count} 条，起始 TopIndex={start}");
+
+        Wheel(-120);
+        var down = _songList.TopIndex;
+        lines.Add($"{(down > start ? "PASS" : "FAIL")} 滚轮向下：{start} → {down}");
+        lines.Add($"{(near(ScrollBarTop, down) ? "PASS" : "FAIL")} 滚动条跟随：bar={ScrollBarTop} list={down}");
+
+        Wheel(120);
+        var back = _songList.TopIndex;
+        lines.Add($"{(back < down ? "PASS" : "FAIL")} 滚轮向上：{down} → {back}");
+        lines.Add($"{(near(ScrollBarTop, back) ? "PASS" : "FAIL")} 滚动条跟随：bar={ScrollBarTop} list={back}");
+
+        for (var i = 0; i < 200; i++) Wheel(-120);
+        var bottom = _songList.TopIndex;
+        var max = _songList.MaxTopIndex;
+        lines.Add($"{(bottom == max ? "PASS" : "FAIL")} 滚到底停在末页：{bottom} / 上限 {max}");
+        lines.Add($"{(near(ScrollBarTop, max) ? "PASS" : "FAIL")} 滚动条同步到底：bar={ScrollBarTop}");
+
+        for (var i = 0; i < 200; i++) Wheel(120);
+        lines.Add($"{(_songList.TopIndex == 0 ? "PASS" : "FAIL")} 滚到顶回到 0：{_songList.TopIndex}");
+
+        // 拖动/点击滚动条走另一个入口，这里确认它也能驱动列表
+        _listScroll.SetRange(_songList.Items.Count, _songList.VisibleRowCount, 9999);
+        var clamped = _listScroll.TopIndex;
+        lines.Add($"{(clamped == max ? "PASS" : "FAIL")} 滚动条越界被夹到末页：{clamped} / {max}");
+
+        // 键盘：去掉 WS_VSCROLL 后要确认方向键与翻页键仍然生效
+        _songList.Focus();
+        _songList.SelectedIndex = 0;
+        _songList.ScrollToRow(0);
+        SyncListScroll();
+        for (var i = 0; i < 20; i++)
+        {
+            SendMessage(_songList.Handle, 0x0100 /* WM_KEYDOWN */, (IntPtr)0x28 /* VK_DOWN */, IntPtr.Zero);
+            SendMessage(_songList.Handle, 0x0101 /* WM_KEYUP */, (IntPtr)0x28, IntPtr.Zero);
+        }
+        lines.Add($"{(_songList.SelectedIndex >= 20 ? "PASS" : "FAIL")} 方向键移动选中项：{_songList.SelectedIndex}");
+        lines.Add($"{(_songList.TopIndex > 0 ? "PASS" : "FAIL")} 越过一屏后列表跟着滚：TopIndex={_songList.TopIndex}");
+        lines.Add($"{(near(ScrollBarTop, _songList.TopIndex) ? "PASS" : "FAIL")} 滚动条跟随键盘：bar={ScrollBarTop}");
+
+        var beforePage = _songList.TopIndex;
+        SendMessage(_songList.Handle, 0x0100, (IntPtr)0x22 /* VK_NEXT */, IntPtr.Zero);
+        SendMessage(_songList.Handle, 0x0101, (IntPtr)0x22, IntPtr.Zero);
+        lines.Add($"{(_songList.TopIndex > beforePage ? "PASS" : "FAIL")} PgDn 翻页：{beforePage} → {_songList.TopIndex}");
+
+        var beforeHome = _songList.TopIndex;
+        SendMessage(_songList.Handle, 0x0100, (IntPtr)0x24 /* VK_HOME */, IntPtr.Zero);
+        SendMessage(_songList.Handle, 0x0101, (IntPtr)0x24, IntPtr.Zero);
+        lines.Add($"{(_songList.TopIndex < beforeHome || beforeHome == 0 ? "PASS" : "FAIL")} Home 回到首行：{beforeHome} → {_songList.TopIndex}");
+        return lines;
+    }
+
     /// <summary>开发期核对：设置曲库搜索词（走与用户输入相同的事件链）。</summary>
     public void SetSearchText(string text) => _search.Text = text;
+
+    /// <summary>开发期核对：直接切到收藏视图，用于截图验证选中态样式。</summary>
+    public void SetFavoritesFilter(bool on) => SetFavoritesOnly(on);
 
     /// <summary>
     /// 开发期核对：抓取窗口在屏幕上的真实像素。
