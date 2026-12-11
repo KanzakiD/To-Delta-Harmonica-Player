@@ -50,6 +50,7 @@ internal static class Program
         TestInputPlan();
         TestSliderRow();
         TestLibrary();
+        TestFavorites();
         TestRenderSong(textScore);
 
         Console.WriteLine();
@@ -532,6 +533,43 @@ internal static class Program
         Check(fail.Count == 0, "全部曲谱可解析且非空", string.Join(" | ", fail.Take(5)));
         Check(badRange == 0, "没有曲谱含不可吹的音高", badRange + " 首越界");
         Check(totalNotes > 100_000, $"曲库总音符 {totalNotes}", totalNotes.ToString());
+    }
+
+    // ── 7.8 收藏读写 ─────────────────────────────────────────
+    private static void TestFavorites()
+    {
+        Console.WriteLine("[7.8] 收藏");
+
+        var dir = Path.Combine(Path.GetTempPath(), "tdhp-fav-" + Guid.NewGuid().ToString("N")[..8]);
+        var path = Path.Combine(dir, "favorites.txt");
+        try
+        {
+            var fav = new DeltaHarmonica.UI.Favorites(path);
+            Check(fav.Count == 0, "新建收藏为空");
+
+            Check(fav.Toggle("曲目A"), "首次切换为已收藏");
+            Check(fav.Contains("曲目a"), "曲名比对不区分大小写");
+            Check(fav.Count == 1, "收藏计数 = 1");
+
+            var reload = new DeltaHarmonica.UI.Favorites(path);
+            Check(reload.Contains("曲目A"), "重开程序后收藏仍在");
+
+            Check(!reload.Toggle("曲目A"), "再次切换为取消收藏");
+            Check(reload.Count == 0, "取消后计数归零");
+            Check(new DeltaHarmonica.UI.Favorites(path).Count == 0, "取消状态已写回文件");
+
+            var pruner = new DeltaHarmonica.UI.Favorites(path);
+            pruner.Toggle("还在的曲子");
+            pruner.Toggle("已删掉的曲子");
+            var removed = pruner.Prune(["还在的曲子"]);
+            Check(removed == 1, "失效条目被清理", removed.ToString());
+            Check(!pruner.Contains("已删掉的曲子"), "失效曲名不再保留");
+            Check(pruner.Contains("还在的曲子"), "有效曲名保留");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* 临时目录清不掉不影响结论 */ }
+        }
     }
 
     // ── 8. 整曲离线渲染 ───────────────────────────────────────

@@ -21,7 +21,11 @@ public sealed class MainForm : Form
     private readonly GamePlayer _game = new();
     private readonly List<LibItem> _items = [];      // 当前列表里显示的（过滤后）
     private readonly List<LibItem> _allItems = [];   // 曲库全量
+    private readonly Favorites _favorites = new();
     private TextBox _search = null!;
+    private Button _btnFav = null!;
+    private bool _favOnly;
+    private const int FavStarWidth = 30;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
 
     private Score _score = new();
@@ -195,7 +199,7 @@ public sealed class MainForm : Form
 
         _search = new TextBox
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             Height = 26,
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Theme.PanelAlt,
@@ -210,6 +214,21 @@ public sealed class MainForm : Form
             e.SuppressKeyPress = true;
             if (_items.Count > 0) _songList.SelectedIndex = 0;
         };
+
+        // 搜索框右侧的收藏筛选。Dock 顺序：先给 Fill，再给 Right，Right 才会先占位
+        _btnFav = MakeButton("★ 收藏", 0, 0, 88, 26);
+        _btnFav.Dock = DockStyle.Right;
+        _btnFav.Font = Theme.Font(8.5f, FontStyle.Bold);
+        _btnFav.Click += (_, _) =>
+        {
+            _favOnly = !_favOnly;
+            UpdateFavButton();
+            ApplyFilter();
+        };
+
+        var searchRow = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Theme.Bg };
+        searchRow.Controls.Add(_search);
+        searchRow.Controls.Add(_btnFav);
 
         var buttons = new Panel { Dock = DockStyle.Bottom, Height = 88 };
         var btnMidi = MakeButton("导入 MIDI", 0, 4, 130, 34);
@@ -233,6 +252,7 @@ public sealed class MainForm : Form
             IntegralHeight = false,
         };
         _songList.DrawItem += SongList_DrawItem;
+        _songList.MouseClick += (_, e) => ToggleFavoriteAt(e.Location);
         _songList.SelectedIndexChanged += (_, _) =>
         {
             if (_suppressUi) return;
@@ -244,7 +264,7 @@ public sealed class MainForm : Form
 
         panel.Controls.Add(_songList);
         panel.Controls.Add(buttons);
-        panel.Controls.Add(_search);
+        panel.Controls.Add(searchRow);
         panel.Controls.Add(spacer);
         panel.Controls.Add(head);
         return panel;
@@ -585,12 +605,57 @@ public sealed class MainForm : Form
         using var titleBrush = new SolidBrush(selected ? Theme.Text : Color.FromArgb(206, 218, 228));
         using var bodyBrush = new SolidBrush(Theme.TextDim);
 
-        var titleRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 4, e.Bounds.Width - 20, 20);
+        // 右侧留出星标的位置，标题不压上去
+        var textWidth = e.Bounds.Width - 20 - FavStarWidth;
+        var titleRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 4, textWidth, 20);
         e.Graphics.DrawString(item.Title, titleFont, titleBrush, titleRect);
 
         var sub = item.Subtitle;
-        var subRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 23, e.Bounds.Width - 20, 16);
+        var subRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 23, textWidth, 16);
         e.Graphics.DrawString(sub, bodyFont, bodyBrush, subRect);
+
+        // 星标：实心金色=已收藏，空心灰色=未收藏。音阶自检这类虚拟项不参与收藏
+        if (item.Kind is LibKind.Text or LibKind.Midi)
+        {
+            var fav = _favorites.Contains(item.Title);
+            using var starFont = Theme.Font(10f);
+            using var starBrush = new SolidBrush(fav ? Theme.Warn : Color.FromArgb(72, 86, 98));
+            var starRect = new Rectangle(e.Bounds.Right - FavStarWidth - 4, e.Bounds.Y + 10, FavStarWidth, 22);
+            using var fmt = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+            };
+            e.Graphics.DrawString(fav ? "★" : "☆", starFont, starBrush, starRect, fmt);
+        }
+    }
+
+    /// <summary>点击列表行右侧的星标：只切换收藏，不切换当前曲目。</summary>
+    private void ToggleFavoriteAt(Point p)
+    {
+        var index = _songList.IndexFromPoint(p);
+        if (index < 0 || index >= _items.Count) return;
+        var item = _items[index];
+        if (item.Kind is not (LibKind.Text or LibKind.Midi)) return;
+
+        var rect = _songList.GetItemRectangle(index);
+        if (p.X < rect.Right - FavStarWidth - 6) return;
+
+        _favorites.Toggle(item.Title);
+        UpdateFavButton();
+        _songList.Invalidate(rect);
+        if (_favOnly && !_favorites.Contains(item.Title))
+        {
+            // 取消收藏后立刻从"仅收藏"列表里消失
+            ApplyFilter();
+        }
+    }
+
+    private void UpdateFavButton()
+    {
+        _btnFav.Text = _favorites.Count > 0 ? $"★ 收藏 {_favorites.Count}" : "★ 收藏";
+        _btnFav.BackColor = _favOnly ? Theme.Accent : Theme.PanelAlt;
+        _btnFav.ForeColor = _favOnly ? Color.FromArgb(12, 16, 12) : Theme.Text;
     }
 
     // ────────────────────────────── 曲库 ──────────────────────────────
@@ -679,6 +744,12 @@ public sealed class MainForm : Form
             }
         }
 
+        // 曲目被删除或改名后，收藏里会留下不存在的名字，刷新时清掉
+        _favorites.Prune(_allItems
+            .Where(x => x.Kind is LibKind.Text or LibKind.Midi)
+            .Select(x => x.Title));
+        UpdateFavButton();
+
         ApplyFilter(keepPath);
     }
 
@@ -694,6 +765,7 @@ public sealed class MainForm : Form
         _items.Clear();
         foreach (var item in _allItems)
         {
+            if (_favOnly && !_favorites.Contains(item.Title)) continue;
             if (key.Length == 0 ||
                 item.Title.Contains(key, StringComparison.CurrentCultureIgnoreCase) ||
                 item.Path.Contains(key, StringComparison.OrdinalIgnoreCase))
@@ -712,10 +784,13 @@ public sealed class MainForm : Form
         if (_items.Count == 0)
         {
             // 空结果放一条占位，否则用户会以为列表坏了
+            var hint = _favOnly
+                ? (key.Length > 0 ? $"收藏里没有匹配「{key}」的曲目" : "还没有收藏的曲目，点曲名右侧的星标添加")
+                : $"没有匹配「{key}」的曲目";
             _items.Add(new LibItem
             {
                 Kind = LibKind.Empty,
-                Title = $"没有匹配「{key}」的曲目",
+                Title = hint,
             });
             _suppressUi = true;
             _songList.BeginUpdate();

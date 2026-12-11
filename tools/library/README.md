@@ -2,7 +2,24 @@
 
 把公开曲库里的谱面转成本程序可读的文本曲谱（`src/DeltaHarmonica/scores/*.txt`）。
 
-曲库目前 489 首，全部由这套脚本生成，不由手工编辑。
+曲库目前 535 首，由两套脚本生成：DFH 公开曲库（469 首）与 GTIartist 自带曲库（65 首），
+另有 1 首手工维护的内置示例《嘉豪小曲》。
+
+## 第二个谱源：GTIartist
+
+`E://software//GTIartist v1.3\libs\songs` 下的 `gtiartist-score-v1` JSON。与 DFH 的区别：
+按秒记录、带轨道名、音域多数已经在 48–85 之内。
+
+```bash
+python gti_import.py ../scores_gti      # 全量转换 + 与现有曲库比对，输出 report.csv
+python gti_apply.py ../scores_gti/report.csv ../../src/DeltaHarmonica/scores   # 按审定清单写入
+```
+
+`gti_import.py` 给出的"替换/保留/待核对"只是建议。**入库清单必须人工审定**：
+自动配对会把不同曲目判成重复（`Undertale` 与 `Undertale Battle Against A True Hero`），
+替换清单写在 `gti_apply.py` 的 `FORCE_REPLACE` / `FORCE_KEEP` / `FORCE_NEW` 里，改动前先读注释。
+
+转换规则（选轨、BPM 反推、量化误差门槛）见 `gti_convert.py` 文件头与 `docs/交接文档.md` 的曲库生成一节。
 
 ## 运行顺序
 
